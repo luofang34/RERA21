@@ -443,3 +443,75 @@ fn stationary_pointer_changes_logical_position_when_a_pause_panel_opens() {
     assert!(point(1850., battle).is_some());
     assert_eq!(point(1850., panel), None);
 }
+
+#[test]
+fn single_and_two_finger_touch_gestures() {
+    use winit::event::TouchPhase;
+    let map = |x: f64, y: f64| {
+        if x >= 0.0 && y >= 0.0 {
+            Some((x as i32, y as i32))
+        } else {
+            None
+        }
+    };
+
+    let mut ts = TouchState::default();
+    assert_eq!(
+        ts.handle(1, TouchPhase::Started, (100.0, 200.0), map),
+        vec![TouchAction::Start { lx: 100, ly: 200 }]
+    );
+    assert_eq!(
+        ts.handle(1, TouchPhase::Moved, (110.0, 210.0), map),
+        vec![TouchAction::Move { lx: 110, ly: 210 }]
+    );
+    assert_eq!(
+        ts.handle(9, TouchPhase::Moved, (55.0, 65.0), map),
+        Vec::<TouchAction>::new()
+    );
+    assert_eq!(
+        ts.handle(1, TouchPhase::Ended, (110.0, 210.0), map),
+        vec![TouchAction::End { lx: 110, ly: 210 }]
+    );
+
+    assert_eq!(
+        ts.handle(1, TouchPhase::Started, (10.0, 20.0), map),
+        vec![TouchAction::Start { lx: 10, ly: 20 }]
+    );
+    assert_eq!(
+        ts.handle(1, TouchPhase::Ended, (-5.0, 20.0), map),
+        vec![TouchAction::Cancel]
+    );
+
+    assert_eq!(
+        ts.handle(1, TouchPhase::Started, (100.0, 100.0), map),
+        vec![TouchAction::Start { lx: 100, ly: 100 }]
+    );
+    assert_eq!(
+        ts.handle(2, TouchPhase::Started, (200.0, 100.0), map),
+        vec![TouchAction::RightStart { lx: 150, ly: 100 }]
+    );
+    assert_eq!(
+        ts.handle(1, TouchPhase::Moved, (140.0, 120.0), map),
+        vec![TouchAction::RightMove { lx: 170, ly: 110 }]
+    );
+    assert_eq!(
+        ts.handle(2, TouchPhase::Ended, (200.0, 100.0), map),
+        vec![TouchAction::RightEnd { lx: 170, ly: 110 }]
+    );
+    assert_eq!(
+        ts.handle(1, TouchPhase::Moved, (160.0, 140.0), map),
+        Vec::<TouchAction>::new()
+    );
+    assert_eq!(
+        ts.handle(1, TouchPhase::Ended, (160.0, 140.0), map),
+        Vec::<TouchAction>::new()
+    );
+    assert_eq!(
+        ts.handle(3, TouchPhase::Started, (50.0, 60.0), map),
+        vec![TouchAction::Start { lx: 50, ly: 60 }]
+    );
+    assert_eq!(
+        ts.handle(3, TouchPhase::Cancelled, (50.0, 60.0), map),
+        vec![TouchAction::Cancel]
+    );
+}

@@ -94,6 +94,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
         focused: true,
         visibility: Visibility::default(),
         dragging: false,
+        touch: TouchState::default(),
         #[cfg(target_os = "macos")]
         mouse: mac_mouse::Mouse::default(),
         cursor_physical: None,
@@ -213,6 +214,7 @@ struct App {
     focused: bool,
     visibility: Visibility,
     dragging: bool,
+    touch: TouchState,
     #[cfg(target_os = "macos")]
     mouse: mac_mouse::Mouse,
     cursor_physical: Option<(f64, f64)>,
@@ -401,6 +403,7 @@ impl App {
     }
 
     fn clear_presses(&mut self) {
+        self.touch = TouchState::default();
         self.game.clear_keys();
         self.modifiers = ModifiersState::empty();
         self.cursor_physical = None;
@@ -416,6 +419,7 @@ impl App {
     }
 
     fn leave_canvas(&mut self) {
+        self.touch = TouchState::default();
         self.dragging = false;
         self.pointer_logical = None;
         self.game.leave_canvas();
@@ -704,6 +708,7 @@ impl App {
             self.pump(Instant::now());
         }
         let input_done = (self.measuring() && self.offscreen.is_none()).then(Instant::now);
+        self.drain_picked_paths();
         self.prepare_surface(false);
         self.canvas.labels.begin();
         let after_submit = self.game.frame(wall_ms, &mut self.canvas);
@@ -947,6 +952,128 @@ impl App {
         }
     }
 
+    fn drain_picked_paths(&mut self) -> bool {
+        let paths = crate::host_hooks::take_picked_paths();
+        if paths.is_empty() {
+            return false;
+        }
+        for path in paths {
+            self.game.dropped_file(&path);
+        }
+        true
+    }
+
+    fn on_touch(&mut self, touch: winit::event::Touch) {
+        let pos = (touch.location.x, touch.location.y);
+        let (surface_w, surface_h, canvas_size) =
+            (self.surface_w, self.surface_h, self.canvas_size());
+        let actions = self.touch.handle(touch.id, touch.phase, pos, |x, y| {
+            crate::present::logical_for(surface_w, surface_h, x, y, canvas_size)
+        });
+        for action in actions {
+            match action {
+                TouchAction::Start { lx, ly } => {
+                    self.cursor_physical = Some(pos);
+                    self.pointer_logical = Some((lx, ly));
+                    self.dragging = true;
+                    self.game.pointer_with_alt(
+                        "move",
+                        lx,
+                        ly,
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                    self.game.pointer_with_alt(
+                        "down",
+                        lx,
+                        ly,
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                }
+                TouchAction::Move { lx, ly } => {
+                    self.cursor_physical = Some(pos);
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt(
+                        "move",
+                        lx,
+                        ly,
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                }
+                TouchAction::End { lx, ly } => {
+                    self.dragging = false;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt(
+                        "up",
+                        lx,
+                        ly,
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                    self.cursor_physical = None;
+                    self.game.clear_touch_hover();
+                }
+                TouchAction::RightStart { lx, ly } => {
+                    self.dragging = false;
+                    self.pointer_logical = None;
+                    self.game.leave_canvas();
+                    self.cursor_physical = Some(pos);
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt(
+                        "move",
+                        lx,
+                        ly,
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                    self.game.pointer_with_alt(
+                        "rightdown",
+                        lx,
+                        ly,
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                }
+                TouchAction::RightMove { lx, ly } => {
+                    self.cursor_physical = Some(pos);
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt(
+                        "move",
+                        lx,
+                        ly,
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                }
+                TouchAction::RightEnd { lx, ly } => {
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt(
+                        "rightup",
+                        lx,
+                        ly,
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                    self.cursor_physical = None;
+                    self.game.clear_touch_hover();
+                }
+                TouchAction::Cancel => {
+                    self.leave_canvas();
+                }
+            }
+        }
+    }
+
     fn on_key(&mut self, event: KeyEvent) {
         if !self.live_input() {
             return;
@@ -982,6 +1109,14 @@ impl App {
                             target_os = "windows"
                         ))]
                         if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                            self.game.input_text(text.trim());
+                        }
+                        #[cfg(not(any(
+                            target_os = "linux",
+                            target_os = "macos",
+                            target_os = "windows"
+                        )))]
+                        if let Some(text) = crate::host_hooks::read_clipboard() {
                             self.game.input_text(text.trim());
                         }
                     }
@@ -1275,17 +1410,8 @@ impl ApplicationHandler for App {
             WindowEvent::DroppedFile(path) if self.live_input() => {
                 self.game.dropped_file(&path);
             }
-            WindowEvent::Touch(touch) if self.live_input() && self.game.asset_page.is_some() => {
-                use winit::event::TouchPhase;
-                let pos = self.logical_point(touch.location.x, touch.location.y);
-                if let Some(page) = &mut self.game.asset_page {
-                    match (touch.phase, pos) {
-                        (TouchPhase::Started, Some((x, y))) => page.pointer("down", x, y),
-                        (TouchPhase::Ended, Some((x, y))) => page.pointer("up", x, y),
-                        (TouchPhase::Moved, Some((x, y))) => page.pointer("move", x, y),
-                        _ => page.cancel_press(),
-                    }
-                }
+            WindowEvent::Touch(touch) if self.live_input() => {
+                self.on_touch(touch);
             }
             WindowEvent::Ime(winit::event::Ime::Commit(text))
                 if editing.is_some() && self.live_input() =>
@@ -1340,6 +1466,12 @@ impl ApplicationHandler for App {
         }
         if self.finished {
             return;
+        }
+        if self.drain_picked_paths()
+            && self.visibility.drawable()
+            && let Some(window) = self.window.as_ref()
+        {
+            window.request_redraw();
         }
         // macOS can finish a green-button transition *after* the last resize.
         // Check the mode alone here and query the monitor only on a change.
@@ -1775,6 +1907,166 @@ fn parse_script_line(line: &str) -> Result<ScriptEvent, String> {
             })
         }
         other => Err(format!("unknown action '{other}'")),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TouchAction {
+    Start { lx: i32, ly: i32 },
+    Move { lx: i32, ly: i32 },
+    End { lx: i32, ly: i32 },
+    RightStart { lx: i32, ly: i32 },
+    RightMove { lx: i32, ly: i32 },
+    RightEnd { lx: i32, ly: i32 },
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TouchMode {
+    #[default]
+    Idle,
+    Single,
+    TwoFinger {
+        last_logical: (i32, i32),
+    },
+    Suppressed,
+}
+
+/// Pure touch state machine mapping 1-finger touches to left pointer actions
+/// and 2-finger gestures to right-click (tap) / camera pan (`RightDrag`).
+#[derive(Clone, Copy, Debug, Default)]
+struct TouchState {
+    primary: Option<(u64, (f64, f64))>,
+    secondary: Option<(u64, (f64, f64))>,
+    mode: TouchMode,
+}
+
+impl TouchState {
+    fn midpoint(&self) -> Option<(f64, f64)> {
+        let (_, (x1, y1)) = self.primary?;
+        let (_, (x2, y2)) = self.secondary?;
+        Some(((x1 + x2) * 0.5, (y1 + y2) * 0.5))
+    }
+
+    fn remove_finger(&mut self, id: u64) -> bool {
+        if self.primary.is_some_and(|(p, _)| p == id) {
+            self.primary = self.secondary.take();
+            true
+        } else if self.secondary.is_some_and(|(s, _)| s == id) {
+            self.secondary = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn handle(
+        &mut self,
+        id: u64,
+        phase: winit::event::TouchPhase,
+        pos: (f64, f64),
+        to_logical: impl Fn(f64, f64) -> Option<(i32, i32)>,
+    ) -> Vec<TouchAction> {
+        use winit::event::TouchPhase;
+        let mut out = Vec::new();
+        match (self.mode, phase) {
+            (TouchMode::Idle, TouchPhase::Started) => {
+                if let Some((lx, ly)) = to_logical(pos.0, pos.1) {
+                    self.primary = Some((id, pos));
+                    self.secondary = None;
+                    self.mode = TouchMode::Single;
+                    out.push(TouchAction::Start { lx, ly });
+                }
+            }
+            (TouchMode::Single, TouchPhase::Started) => {
+                if self.primary.is_some_and(|(p, _)| p != id) {
+                    self.secondary = Some((id, pos));
+                    if let Some((mx, my)) = self.midpoint()
+                        && let Some((lx, ly)) = to_logical(mx, my)
+                    {
+                        self.mode = TouchMode::TwoFinger {
+                            last_logical: (lx, ly),
+                        };
+                        out.push(TouchAction::RightStart { lx, ly });
+                    } else {
+                        self.mode = TouchMode::Suppressed;
+                        out.push(TouchAction::Cancel);
+                    }
+                }
+            }
+            (TouchMode::Single, TouchPhase::Moved) => {
+                if let Some((p, ref mut saved)) = self.primary
+                    && p == id
+                {
+                    *saved = pos;
+                    if let Some((lx, ly)) = to_logical(pos.0, pos.1) {
+                        out.push(TouchAction::Move { lx, ly });
+                    }
+                }
+            }
+            (TouchMode::Single, TouchPhase::Ended) => {
+                if self.primary.is_some_and(|(p, _)| p == id) {
+                    self.primary = None;
+                    self.secondary = None;
+                    self.mode = TouchMode::Idle;
+                    match to_logical(pos.0, pos.1) {
+                        Some((lx, ly)) => out.push(TouchAction::End { lx, ly }),
+                        None => out.push(TouchAction::Cancel),
+                    }
+                }
+            }
+            (TouchMode::Single, TouchPhase::Cancelled) => {
+                if self.primary.is_some_and(|(p, _)| p == id) {
+                    self.primary = None;
+                    self.secondary = None;
+                    self.mode = TouchMode::Idle;
+                    out.push(TouchAction::Cancel);
+                }
+            }
+            (TouchMode::TwoFinger { last_logical }, TouchPhase::Moved) => {
+                let updated = if let Some((p, ref mut saved)) = self.primary
+                    && p == id
+                {
+                    *saved = pos;
+                    true
+                } else if let Some((s, ref mut saved)) = self.secondary
+                    && s == id
+                {
+                    *saved = pos;
+                    true
+                } else {
+                    false
+                };
+                if updated
+                    && let Some((mx, my)) = self.midpoint()
+                    && let Some((lx, ly)) = to_logical(mx, my)
+                {
+                    let next = (lx, ly);
+                    if next != last_logical {
+                        self.mode = TouchMode::TwoFinger { last_logical: next };
+                    }
+                    out.push(TouchAction::RightMove { lx, ly });
+                }
+            }
+            (TouchMode::TwoFinger { last_logical }, TouchPhase::Ended | TouchPhase::Cancelled) => {
+                if self.remove_finger(id) {
+                    let (lx, ly) = last_logical;
+                    out.push(TouchAction::RightEnd { lx, ly });
+                    self.mode = if self.primary.is_some() {
+                        TouchMode::Suppressed
+                    } else {
+                        TouchMode::Idle
+                    };
+                }
+            }
+            (TouchMode::Suppressed, TouchPhase::Ended | TouchPhase::Cancelled) => {
+                if self.remove_finger(id) && self.primary.is_none() {
+                    self.mode = TouchMode::Idle;
+                }
+            }
+            _ => {}
+        }
+        out
     }
 }
 
