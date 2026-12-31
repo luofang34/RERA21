@@ -548,6 +548,13 @@ impl Game {
         self.body_hit = None;
     }
 
+    /// Clear hover after a touch lift so releasing near a screen edge does not
+    /// trigger persistent desktop edge scrolling.
+    pub(crate) fn clear_touch_hover(&mut self) {
+        self.hover = None;
+        self.mouse_scroll.stop();
+    }
+
     /// A scripted right click is a complete down/up pair. Live input sends
     /// those edges separately so a held drag can pan without deselecting.
     #[cfg(any(test, not(target_arch = "wasm32")))]
