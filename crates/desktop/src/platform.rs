@@ -101,6 +101,7 @@ pub fn run(cfg: Config, on_window_ready: Option<fn(usize)>) -> Result<(), String
         visibility: Visibility::default(),
         surface_needs_resize: false,
         dragging: false,
+        #[cfg(target_os = "ios")]
         touch: TouchState::default(),
         #[cfg(target_os = "macos")]
         mouse: mac_mouse::Mouse::default(),
@@ -224,6 +225,7 @@ struct App {
     visibility: Visibility,
     surface_needs_resize: bool,
     dragging: bool,
+    #[cfg(target_os = "ios")]
     touch: TouchState,
     #[cfg(target_os = "macos")]
     mouse: mac_mouse::Mouse,
@@ -413,7 +415,10 @@ impl App {
     }
 
     fn clear_presses(&mut self) {
-        self.touch = TouchState::default();
+        #[cfg(target_os = "ios")]
+        {
+            self.touch = TouchState::default();
+        }
         self.game.clear_keys();
         self.modifiers = ModifiersState::empty();
         self.cursor_physical = None;
@@ -429,7 +434,10 @@ impl App {
     }
 
     fn leave_canvas(&mut self) {
-        self.touch = TouchState::default();
+        #[cfg(target_os = "ios")]
+        {
+            self.touch = TouchState::default();
+        }
         self.dragging = false;
         self.pointer_logical = None;
         self.game.leave_canvas();
@@ -723,6 +731,7 @@ impl App {
             self.pump(Instant::now());
         }
         let input_done = (self.measuring() && self.offscreen.is_none()).then(Instant::now);
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         self.drain_picked_paths();
         self.prepare_surface(false);
         self.canvas.labels.begin();
@@ -967,6 +976,7 @@ impl App {
         }
     }
 
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     fn drain_picked_paths(&mut self) -> bool {
         let paths = crate::host_hooks::take_picked_paths();
         if paths.is_empty() {
@@ -978,6 +988,7 @@ impl App {
         true
     }
 
+    #[cfg(target_os = "ios")]
     fn on_touch(&mut self, touch: winit::event::Touch) {
         let pos = (touch.location.x, touch.location.y);
         let (surface_w, surface_h, canvas_size) =
@@ -1455,8 +1466,22 @@ impl ApplicationHandler for App {
             WindowEvent::DroppedFile(path) if self.live_input() => {
                 self.game.dropped_file(&path);
             }
+            #[cfg(target_os = "ios")]
             WindowEvent::Touch(touch) if self.live_input() => {
                 self.on_touch(touch);
+            }
+            #[cfg(not(target_os = "ios"))]
+            WindowEvent::Touch(touch) if self.live_input() && self.game.asset_page.is_some() => {
+                use winit::event::TouchPhase;
+                let pos = self.logical_point(touch.location.x, touch.location.y);
+                if let Some(page) = &mut self.game.asset_page {
+                    match (touch.phase, pos) {
+                        (TouchPhase::Started, Some((x, y))) => page.pointer("down", x, y),
+                        (TouchPhase::Ended, Some((x, y))) => page.pointer("up", x, y),
+                        (TouchPhase::Moved, Some((x, y))) => page.pointer("move", x, y),
+                        _ => page.cancel_press(),
+                    }
+                }
             }
             WindowEvent::Ime(winit::event::Ime::Commit(text))
                 if editing.is_some() && self.live_input() =>
@@ -1514,6 +1539,7 @@ impl ApplicationHandler for App {
         if self.finished {
             return;
         }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         if self.drain_picked_paths()
             && self.visibility.drawable()
             && let Some(window) = self.window.as_ref()
@@ -1959,6 +1985,7 @@ fn parse_script_line(line: &str) -> Result<ScriptEvent, String> {
     }
 }
 
+#[cfg(any(target_os = "ios", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TouchAction {
     Start { lx: i32, ly: i32 },
@@ -1970,6 +1997,7 @@ enum TouchAction {
     Cancel,
 }
 
+#[cfg(any(target_os = "ios", test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum TouchMode {
     #[default]
@@ -1983,6 +2011,7 @@ enum TouchMode {
 
 /// Pure touch state machine mapping 1-finger touches to left pointer actions
 /// and 2-finger gestures to right-click (tap) / camera pan (`RightDrag`).
+#[cfg(any(target_os = "ios", test))]
 #[derive(Clone, Copy, Debug, Default)]
 struct TouchState {
     primary: Option<(u64, (f64, f64))>,
@@ -1990,6 +2019,7 @@ struct TouchState {
     mode: TouchMode,
 }
 
+#[cfg(any(target_os = "ios", test))]
 impl TouchState {
     fn midpoint(&self) -> Option<(f64, f64)> {
         let (_, (x1, y1)) = self.primary?;

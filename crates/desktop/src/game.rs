@@ -550,6 +550,7 @@ impl Game {
 
     /// Clear hover after a touch lift so releasing near a screen edge does not
     /// trigger persistent desktop edge scrolling.
+    #[cfg(target_os = "ios")]
     pub(crate) fn clear_touch_hover(&mut self) {
         self.hover = None;
         self.mouse_scroll.stop();

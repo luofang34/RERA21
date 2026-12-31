@@ -54,6 +54,7 @@ pub fn push_picked_path(path: PathBuf) {
 }
 
 /// Drain all paths delivered by the host picker since the last frame.
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub(crate) fn take_picked_paths() -> Vec<PathBuf> {
     let Ok(mut queue) = PICKED_PATHS.lock() else {
         return Vec::new();
