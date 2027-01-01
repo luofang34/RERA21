@@ -107,7 +107,7 @@ pub struct Game {
     viewport: viewport::Viewport,
     mobile: Option<Box<mobile::Controls>>,
     #[cfg(target_os = "ios")]
-    input_source: rera21_input::InputSource,
+    input_source: tactum::InputSource,
     pub quit: bool,
     pub(crate) asset_page: Option<Box<Page>>,
     audio: crate::audio::Audio,
@@ -390,9 +390,9 @@ impl Game {
             mobile: None,
             #[cfg(target_os = "ios")]
             input_source: if crate::host_hooks::hardware_input_present() {
-                rera21_input::InputSource::Pointer
+                tactum::InputSource::Pointer
             } else {
-                rera21_input::InputSource::Touch
+                tactum::InputSource::Touch
             },
             quit: false,
             asset_page,
@@ -588,9 +588,9 @@ impl Game {
     }
 
     #[cfg(target_os = "ios")]
-    pub(crate) fn set_input_source(&mut self, source: rera21_input::InputSource) {
+    pub(crate) fn set_input_source(&mut self, source: tactum::InputSource) {
         self.input_source = source;
-        if source == rera21_input::InputSource::Touch {
+        if source == tactum::InputSource::Touch {
             self.mouse_scroll.stop();
         }
     }
@@ -602,27 +602,27 @@ impl Game {
     }
 
     #[cfg(target_os = "ios")]
-    pub(crate) fn canvas_touch_zone(&self, x: i32, y: i32) -> rera21_input::TouchZone {
-        use rera21_input::TouchZone;
+    pub(crate) fn canvas_touch_zone(&self, x: i32, y: i32) -> tactum::TouchZone {
+        use tactum::TouchZone;
         if self.results.is_some() || self.in_shell() || self.hud.menu {
             return TouchZone::ScrollableUi;
         }
         match self.viewport.field.zone(x, y, self.hud.menu) {
             PressOrigin::Field => {
                 if self.input.mode != crate::input::Mode::Normal {
-                    TouchZone::FieldAiming
+                    TouchZone::Aim
                 } else {
-                    TouchZone::Field
+                    TouchZone::Canvas
                 }
             }
             PressOrigin::Hud => {
                 if self.radar_spot(x, y).is_some() {
-                    TouchZone::Radar
+                    TouchZone::Minimap
                 } else {
-                    TouchZone::Sidebar
+                    TouchZone::VerticalScroll
                 }
             }
-            PressOrigin::Bar => TouchZone::Other,
+            PressOrigin::Bar => TouchZone::Static,
         }
     }
 
@@ -2113,7 +2113,7 @@ impl Game {
             None if self.mobile.is_some() => return,
             None => {
                 #[cfg(target_os = "ios")]
-                if self.input_source == rera21_input::InputSource::Touch {
+                if self.input_source == tactum::InputSource::Touch {
                     return;
                 }
                 let (limits, camera) = (self.cam_lim, self.cam);

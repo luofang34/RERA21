@@ -499,18 +499,18 @@ fn suspended_visibility_blocks_drawing() {
 }
 
 #[test]
-fn winit_input_conversions_match_shared_input_crate() {
-    let key = rera21_input::PhysicalKey::from_hid_usage(0x04).expect("KeyA");
-    assert_eq!(physical_key_to_winit(key), KeyCode::KeyA);
+fn winit_input_conversions_match_tactum() {
+    let key = tactum::PhysicalKey::from_hid_usage(0x04).expect("KeyA");
+    assert_eq!(physical_key_to_winit(key), Some(KeyCode::KeyA));
     assert_eq!(
-        physical_key_to_winit(rera21_input::PhysicalKey::ArrowRight),
-        KeyCode::ArrowRight
+        physical_key_to_winit(tactum::PhysicalKey::ArrowRight),
+        Some(KeyCode::ArrowRight)
     );
     assert_eq!(
-        modifiers_to_winit(rera21_input::Modifiers::empty()),
+        modifiers_to_winit(tactum::Modifiers::empty()),
         ModifiersState::empty()
     );
-    let all = modifiers_to_winit(rera21_input::Modifiers::from_bits(0b1111));
+    let all = modifiers_to_winit(tactum::Modifiers::from_bits(0b1111));
     assert!(all.shift_key());
     assert!(all.control_key());
     assert!(all.alt_key());
@@ -519,16 +519,24 @@ fn winit_input_conversions_match_shared_input_crate() {
 
 #[test]
 fn host_input_queue_preserves_fifo_order() {
-    use crate::host_hooks::{HostInputEvent, push_host_input, take_host_inputs};
+    use crate::host_hooks::{
+        HostInputEvent, MouseButton, PointerKind, push_host_input, take_host_inputs,
+    };
     let _ = take_host_inputs();
-    let e1 = HostInputEvent::CursorMoved { x: 10.0, y: 20.0 };
+    let e1 = HostInputEvent::CursorMoved {
+        x: 10.0,
+        y: 20.0,
+        kind: PointerKind::Unknown,
+    };
     let e2 = HostInputEvent::MouseButton {
-        button: 1,
+        button: MouseButton::Right,
         pressed: true,
+        kind: PointerKind::Unknown,
     };
     let e3 = HostInputEvent::Key {
         hid_usage: 0x29,
         pressed: true,
+        repeat: false,
     };
     let e4 = HostInputEvent::PointerDelta { dx: 4.5, dy: -3.0 };
     let e5 = HostInputEvent::PointerLockChanged { locked: true };

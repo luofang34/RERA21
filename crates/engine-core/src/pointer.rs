@@ -6,12 +6,12 @@ type Point = (f64, f64);
 /// A browser press provides its own position before the next paint.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn available(running: bool, has_cursor: bool) -> bool {
-    rera21_input::pointer_lock_available(running, has_cursor)
+    tactum::pointer_lock_available(running, has_cursor)
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn eligible(running: bool, painted: bool, has_position: bool) -> bool {
-    rera21_input::pointer_lock_eligible(running, painted, has_position)
+    tactum::pointer_lock_eligible(running, painted, has_position)
 }
 
 /// NSEvent / browser / GCMouse deltas are in points, but the renderer and input
@@ -25,8 +25,8 @@ pub(crate) fn advance(
     delta: Point,
 ) -> Option<Point> {
     let (x, y, width, height) = fit_for(size.0, size.1, canvas)?;
-    rera21_input::clamp_advance(
-        rera21_input::ViewportRect {
+    tactum::clamp_advance(
+        tactum::ViewportRect {
             x,
             y,
             width,

@@ -62,7 +62,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if !postedResumedForScene {
             postedResumedForScene = true
             IPadInputController.shared.setAppActive(true)
-            IPadInputController.shared.updatePointerLockPreference()
+            IPadInputController.shared.updateSystemGesturePreferences()
             NotificationCenter.default.post(
                 name: UIApplication.didBecomeActiveNotification,
                 object: UIApplication.shared
@@ -160,6 +160,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         IPadInputController.shared.startKeyboardMonitoring()
         IPadInputController.shared.startMouseMonitoring()
         winitWindow.makeKeyAndVisible()
+        IPadInputController.shared.updateSystemGesturePreferences()
         self.window = winitWindow
         updateTouchInsets(for: windowScene)
         NSLog(
@@ -173,6 +174,7 @@ public func rera21_ios_attach_view(_ uiViewPtr: UnsafeMutableRawPointer?) {
     guard let uiViewPtr else { return }
     let view = Unmanaged<UIView>.fromOpaque(uiViewPtr).takeUnretainedValue()
     view.isMultipleTouchEnabled = true
+    IPadInputController.shared.installIndirectTouchFilter(on: view)
     if let delegate = SceneDelegate.shared {
         delegate.attach(view: view)
     } else if let winitWindow = view.window {

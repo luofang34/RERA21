@@ -61,7 +61,9 @@ static PICKED_PATHS: Mutex<VecDeque<PathBuf>> = Mutex::new(VecDeque::new());
 /// Input event pushed from a native host shell (e.g. iPadOS trackpad, mouse,
 /// or hardware keyboard) when `winit` does not expose those events directly.
 #[cfg(any(target_os = "ios", test))]
-pub use rera21_input::HostInputEvent;
+pub use tactum::{HostInputEvent, MouseButton, PointerKind};
+#[cfg(target_os = "ios")]
+pub use tactum::{ScrollPhase, ScrollUnit};
 
 #[cfg(target_os = "ios")]
 static HARDWARE_INPUT_PRESENT: std::sync::atomic::AtomicBool =
@@ -95,6 +97,9 @@ static CURSOR_VISIBILITY_HOOK: Mutex<Option<fn(bool)>> = Mutex::new(None);
 
 #[cfg(target_os = "ios")]
 static POINTER_LOCK_HOOK: Mutex<Option<fn(bool)>> = Mutex::new(None);
+
+#[cfg(target_os = "ios")]
+static APP_EXIT_HOOK: Mutex<Option<fn()>> = Mutex::new(None);
 
 #[cfg(target_os = "ios")]
 pub(crate) fn set_event_loop_proxy(proxy: winit::event_loop::EventLoopProxy<()>) {
@@ -151,6 +156,25 @@ pub(crate) fn notify_pointer_lock(locked: bool) {
         && let Some(hook) = *slot
     {
         hook(locked);
+    }
+}
+
+/// Register a host callback invoked when the user chooses to exit the app on iOS
+/// (`winit::event_loop::ActiveEventLoop::exit` is a no-op on iOS).
+#[cfg(target_os = "ios")]
+pub fn set_app_exit_hook(hook: fn()) {
+    if let Ok(mut slot) = APP_EXIT_HOOK.lock() {
+        *slot = Some(hook);
+    }
+}
+
+/// Notify the iOS host shell to cleanly deactivate services and exit the process.
+#[cfg(target_os = "ios")]
+pub(crate) fn notify_app_exit() {
+    if let Ok(slot) = APP_EXIT_HOOK.lock()
+        && let Some(hook) = *slot
+    {
+        hook();
     }
 }
 

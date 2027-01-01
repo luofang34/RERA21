@@ -43,6 +43,7 @@ mod ios_bridge {
         fn rera21_ios_open_website() -> bool;
         fn rera21_ios_set_cursor_hidden(hidden: bool);
         fn rera21_ios_set_pointer_lock(locked: bool);
+        fn rera21_ios_exit_app();
     }
 
     struct CoreTextPlatformFont;
@@ -168,11 +169,18 @@ mod ios_bridge {
         }
     }
 
+    fn exit_app() {
+        unsafe {
+            rera21_ios_exit_app();
+        }
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn rera21_ios_cursor_moved(x: f64, y: f64) {
         rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::CursorMoved {
             x,
             y,
+            kind: rera21_engine_core::PointerKind::Unknown,
         });
     }
 
@@ -199,8 +207,9 @@ mod ios_bridge {
     #[unsafe(no_mangle)]
     pub extern "C" fn rera21_ios_mouse_button(button: u8, pressed: bool) {
         rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::MouseButton {
-            button,
+            button: rera21_engine_core::MouseButton::from_index(button),
             pressed,
+            kind: rera21_engine_core::PointerKind::Unknown,
         });
     }
 
@@ -209,7 +218,17 @@ mod ios_bridge {
         rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::Scroll {
             dx,
             dy,
-            continuous,
+            unit: if continuous {
+                rera21_engine_core::ScrollUnit::ContinuousPixels
+            } else {
+                rera21_engine_core::ScrollUnit::DiscreteLines
+            },
+            phase: rera21_engine_core::ScrollPhase::Changed,
+            kind: if continuous {
+                rera21_engine_core::PointerKind::Trackpad
+            } else {
+                rera21_engine_core::PointerKind::Mouse
+            },
         });
     }
 
@@ -219,6 +238,7 @@ mod ios_bridge {
             ratio,
             x,
             y,
+            kind: rera21_engine_core::PointerKind::Trackpad,
         });
     }
 
@@ -234,6 +254,7 @@ mod ios_bridge {
         rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::Key {
             hid_usage,
             pressed,
+            repeat: false,
         });
     }
 
@@ -268,6 +289,7 @@ mod ios_bridge {
         rera21_engine_core::set_website_opener(open_website);
         rera21_engine_core::set_cursor_visibility_hook(set_cursor_hidden);
         rera21_engine_core::set_pointer_lock_hook(set_pointer_lock);
+        rera21_engine_core::set_app_exit_hook(exit_app);
         if let Err(err) = rera21_engine_core::run_native_with_window_hook(attach_winit_view) {
             eprintln!("rera21_ios_main failed: {err}");
         }

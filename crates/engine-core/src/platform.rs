@@ -113,11 +113,11 @@ pub fn run(
         surface_needs_resize: false,
         dragging: false,
         #[cfg(target_os = "ios")]
-        scroll_accum: rera21_input::ScrollAccumulator::default(),
+        scroll_accum: tactum::ScrollAccumulator::default(),
         #[cfg(target_os = "ios")]
-        pointer_lock: rera21_input::PointerLockPolicy::default(),
+        pointer_lock: tactum::PointerLockPolicy::default(),
         #[cfg(target_os = "ios")]
-        canvas_touch: rera21_input::CanvasTouch::default(),
+        canvas_touch: tactum::CanvasTouch::default(),
         #[cfg(target_os = "ios")]
         canvas_touch_epoch: Instant::now(),
         #[cfg(target_os = "macos")]
@@ -262,11 +262,11 @@ struct App {
     surface_needs_resize: bool,
     dragging: bool,
     #[cfg(target_os = "ios")]
-    scroll_accum: rera21_input::ScrollAccumulator,
+    scroll_accum: tactum::ScrollAccumulator,
     #[cfg(target_os = "ios")]
-    pointer_lock: rera21_input::PointerLockPolicy,
+    pointer_lock: tactum::PointerLockPolicy,
     #[cfg(target_os = "ios")]
-    canvas_touch: rera21_input::CanvasTouch,
+    canvas_touch: tactum::CanvasTouch,
     #[cfg(target_os = "ios")]
     canvas_touch_epoch: Instant,
     #[cfg(target_os = "macos")]
@@ -331,10 +331,22 @@ fn fixed_capture(offscreen: bool, script: &[ScriptEvent]) -> Result<bool, String
 }
 
 impl App {
+    fn exit_event_loop(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "ios")]
+        {
+            self.game.set_audio_active(false);
+            self.set_cursor_hidden(false);
+            self.pointer_lock.reset();
+            crate::host_hooks::notify_pointer_lock(false);
+            crate::host_hooks::notify_app_exit();
+        }
+        event_loop.exit();
+    }
+
     fn fail(&mut self, event_loop: &ActiveEventLoop, err: String) {
         self.fatal = Some(err);
         self.finished = true;
-        event_loop.exit();
+        self.exit_event_loop(event_loop);
     }
 
     fn finish_frames(&mut self) {
@@ -1089,9 +1101,9 @@ impl App {
         {
             self.pointer_lock.on_touch();
             self.sync_ios_pointer_lock();
-            self.game.set_input_source(rera21_input::InputSource::Touch);
+            self.game.set_input_source(tactum::InputSource::Touch);
             if !self.game.is_mobile_hud() && crate::host_hooks::hardware_input_present() {
-                use rera21_input::TouchPhase;
+                use tactum::TouchPhase;
                 use winit::event::TouchPhase as WinitPhase;
                 let phase = match touch.phase {
                     WinitPhase::Started => TouchPhase::Started,
@@ -1181,10 +1193,10 @@ impl App {
     #[cfg(target_os = "ios")]
     fn dispatch_canvas_touch_actions(
         &mut self,
-        actions: Vec<rera21_input::TouchAction>,
+        actions: Vec<tactum::TouchAction>,
         pos: Option<(f64, f64)>,
     ) {
-        use rera21_input::{TouchAction, TouchZone};
+        use tactum::{TouchAction, TouchZone};
         let (shift, ctrl, alt) = (self.shift(), self.ctrl(), self.modifiers.alt_key());
         for action in actions {
             match action {
@@ -1222,7 +1234,7 @@ impl App {
                     self.pointer_logical = Some((lx, ly));
                     self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
                 }
-                TouchAction::RightClick { lx, ly } => {
+                TouchAction::SecondaryClick { lx, ly } => {
                     self.dragging = false;
                     self.pointer_logical = None;
                     self.game.leave_canvas();
@@ -1249,7 +1261,7 @@ impl App {
                     self.dragging = false;
                     self.game.canvas_scroll(lines);
                 }
-                TouchAction::RadarPan { lx, ly } => {
+                TouchAction::MinimapPan { lx, ly } => {
                     self.dragging = false;
                     let _ = self.game.canvas_radar_pan(lx, ly);
                 }
@@ -1257,7 +1269,7 @@ impl App {
                     self.dragging = false;
                     if matches!(
                         self.game.canvas_touch_zone(lx, ly),
-                        TouchZone::Field | TouchZone::FieldAiming
+                        TouchZone::Canvas | TouchZone::Aim
                     ) {
                         self.pointer_logical = Some((lx, ly));
                         self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
@@ -1273,17 +1285,18 @@ impl App {
                     self.dragging = false;
                     self.leave_canvas();
                 }
+                _ => {}
             }
         }
     }
 
     #[cfg(target_os = "ios")]
     fn sync_ios_pointer_lock(&mut self) {
-        let inputs = rera21_input::PointerLockInputs {
+        let inputs = tactum::PointerLockInputs {
             live_input: self.live_input(),
             measuring: self.measuring(),
             finished: self.finished,
-            running: self.game.running(),
+            running: self.game.asset_page.is_none(),
             cursor_painted: self.cursor_hidden,
             has_pointer_pos: self.pointer_logical.is_some(),
             super_held: self.modifiers.super_key(),
@@ -1313,7 +1326,7 @@ impl App {
         use crate::host_hooks::HostInputEvent;
         match event {
             HostInputEvent::Modifiers { flags } => {
-                self.modifiers = modifiers_to_winit(rera21_input::Modifiers::from_bits(flags));
+                self.modifiers = modifiers_to_winit(tactum::Modifiers::from_bits(flags));
                 if self.live_input() {
                     self.game.pointer_modifiers(
                         self.shift(),
@@ -1322,13 +1335,12 @@ impl App {
                     );
                 }
             }
-            HostInputEvent::CursorMoved { x, y } => {
+            HostInputEvent::CursorMoved { x, y, .. } => {
                 if self.pointer_lock.locked() {
                     return;
                 }
                 if self.live_input() {
-                    self.game
-                        .set_input_source(rera21_input::InputSource::Pointer);
+                    self.game.set_input_source(tactum::InputSource::Pointer);
                     self.game.use_mouse();
                 }
                 self.pointer_lock.on_pointer_activity();
@@ -1339,8 +1351,7 @@ impl App {
                 if !self.pointer_lock.locked() || !self.live_input() {
                     return;
                 }
-                self.game
-                    .set_input_source(rera21_input::InputSource::Pointer);
+                self.game.set_input_source(tactum::InputSource::Pointer);
                 self.game.use_mouse();
                 let at = self.cursor_physical.unwrap_or((
                     f64::from(self.surface_w) * 0.5,
@@ -1373,20 +1384,23 @@ impl App {
                     self.leave_canvas();
                 }
             }
-            HostInputEvent::MouseButton { button, pressed } => {
-                let mouse_button = match rera21_input::MouseButton::from_index(button) {
-                    Some(rera21_input::MouseButton::Left) => MouseButton::Left,
-                    Some(rera21_input::MouseButton::Right) => MouseButton::Right,
-                    Some(rera21_input::MouseButton::Middle) => MouseButton::Middle,
-                    None => return,
+            HostInputEvent::MouseButton {
+                button, pressed, ..
+            } => {
+                let mouse_button = match button {
+                    tactum::MouseButton::Left => MouseButton::Left,
+                    tactum::MouseButton::Right => MouseButton::Right,
+                    tactum::MouseButton::Middle => MouseButton::Middle,
+                    tactum::MouseButton::Back => MouseButton::Back,
+                    tactum::MouseButton::Forward => MouseButton::Forward,
+                    _ => return,
                 };
                 if pressed && self.live_input() {
-                    self.game
-                        .set_input_source(rera21_input::InputSource::Pointer);
+                    self.game.set_input_source(tactum::InputSource::Pointer);
                 }
                 if self.showing_title()
                     && self.visibility.accepts_input(self.focused)
-                    && button == 0
+                    && button == tactum::MouseButton::Left
                     && pressed
                 {
                     let _ = self.title.handle_pointer_press(
@@ -1403,7 +1417,8 @@ impl App {
                 self.game.discard_prepared_view();
                 self.on_mouse(state, mouse_button);
             }
-            HostInputEvent::Scroll { dx, dy, continuous } => {
+            HostInputEvent::Scroll { dx, dy, unit, .. } => {
+                let continuous = unit == tactum::ScrollUnit::ContinuousPixels;
                 if !self.live_input() {
                     return;
                 }
@@ -1453,7 +1468,7 @@ impl App {
                     }
                 }
             }
-            HostInputEvent::PinchZoom { ratio, x, y } => {
+            HostInputEvent::PinchZoom { ratio, x, y, .. } => {
                 if self.live_input()
                     && let Some((lx, ly)) = self.logical_point(x, y)
                 {
@@ -1461,11 +1476,15 @@ impl App {
                     self.game.pointer_zoom(ratio, (lx, ly));
                 }
             }
-            HostInputEvent::Key { hid_usage, pressed } => {
-                let Some(key) = rera21_input::PhysicalKey::from_hid_usage(hid_usage) else {
+            HostInputEvent::Key {
+                hid_usage, pressed, ..
+            } => {
+                let Some(key) = tactum::PhysicalKey::from_hid_usage(hid_usage) else {
                     return;
                 };
-                let code = physical_key_to_winit(key);
+                let Some(code) = physical_key_to_winit(key) else {
+                    return;
+                };
                 if self.showing_title() && self.visibility.accepts_input(self.focused) {
                     if pressed {
                         let _ = self.title.handle_key_press(code);
@@ -1476,8 +1495,8 @@ impl App {
                     return;
                 }
                 if self.modifiers.super_key()
-                    && key == rera21_input::PhysicalKey::KeyG
-                    && self.game.running()
+                    && key == tactum::PhysicalKey::KeyG
+                    && self.game.asset_page.is_none()
                 {
                     if pressed {
                         self.pointer_lock.toggle_user_disabled();
@@ -1488,9 +1507,9 @@ impl App {
                 self.game.discard_prepared_view();
                 if self.game.text_input_area().is_some() {
                     if pressed && (self.modifiers.super_key() || self.modifiers.control_key()) {
-                        if key == rera21_input::PhysicalKey::KeyA {
+                        if key == tactum::PhysicalKey::KeyA {
                             self.game.select_all_text();
-                        } else if key == rera21_input::PhysicalKey::KeyV {
+                        } else if key == tactum::PhysicalKey::KeyV {
                             if let Some(page) = &mut self.game.asset_page {
                                 page.paste();
                             } else if let Some(text) = crate::host_hooks::read_clipboard() {
@@ -1504,6 +1523,7 @@ impl App {
                 }
                 self.on_physical_key(code, pressed, false);
             }
+            _ => {}
         }
     }
 
@@ -1822,7 +1842,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 self.finished = true;
-                event_loop.exit();
+                self.exit_event_loop(event_loop);
             }
             WindowEvent::ScaleFactorChanged {
                 mut inner_size_writer,
@@ -1902,7 +1922,7 @@ impl ApplicationHandler for App {
                 if let Err(err) = self.render_frame() {
                     self.fail(event_loop, err);
                 } else if self.finished {
-                    event_loop.exit();
+                    self.exit_event_loop(event_loop);
                 }
             }
             _ => {}
@@ -2173,7 +2193,7 @@ fn wheel_lines(delta: MouseScrollDelta) -> Option<f32> {
 }
 
 #[cfg(any(target_os = "ios", test))]
-fn modifiers_to_winit(mods: rera21_input::Modifiers) -> ModifiersState {
+fn modifiers_to_winit(mods: tactum::Modifiers) -> ModifiersState {
     let mut state = ModifiersState::empty();
     if mods.shift() {
         state |= ModifiersState::SHIFT;
@@ -2191,9 +2211,9 @@ fn modifiers_to_winit(mods: rera21_input::Modifiers) -> ModifiersState {
 }
 
 #[cfg(any(target_os = "ios", test))]
-fn physical_key_to_winit(key: rera21_input::PhysicalKey) -> KeyCode {
-    use rera21_input::PhysicalKey as P;
-    match key {
+fn physical_key_to_winit(key: tactum::PhysicalKey) -> Option<KeyCode> {
+    use tactum::PhysicalKey as P;
+    Some(match key {
         P::KeyA => KeyCode::KeyA,
         P::KeyB => KeyCode::KeyB,
         P::KeyC => KeyCode::KeyC,
@@ -2298,7 +2318,8 @@ fn physical_key_to_winit(key: rera21_input::PhysicalKey) -> KeyCode {
         P::Numpad9 => KeyCode::Numpad9,
         P::NumpadDecimal => KeyCode::NumpadDecimal,
         P::NumpadEqual => KeyCode::NumpadEqual,
-    }
+        _ => return None,
+    })
 }
 
 pub(crate) fn write_png(path: &Path, canvas: &Canvas) -> Result<(), String> {
