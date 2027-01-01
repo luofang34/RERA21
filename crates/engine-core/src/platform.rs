@@ -113,15 +113,13 @@ pub fn run(
         surface_needs_resize: false,
         dragging: false,
         #[cfg(target_os = "ios")]
-        scroll_accum: 0.0,
+        scroll_accum: rera21_input::ScrollAccumulator::default(),
         #[cfg(target_os = "ios")]
-        pointer_active: false,
+        pointer_lock: rera21_input::PointerLockPolicy::default(),
         #[cfg(target_os = "ios")]
-        pointer_lock_requested: false,
+        canvas_touch: rera21_input::CanvasTouch::default(),
         #[cfg(target_os = "ios")]
-        pointer_locked: false,
-        #[cfg(target_os = "ios")]
-        pointer_lock_disabled: false,
+        canvas_touch_epoch: Instant::now(),
         #[cfg(target_os = "macos")]
         mouse: mac_mouse::Mouse::default(),
         cursor_physical: None,
@@ -264,15 +262,13 @@ struct App {
     surface_needs_resize: bool,
     dragging: bool,
     #[cfg(target_os = "ios")]
-    scroll_accum: f64,
+    scroll_accum: rera21_input::ScrollAccumulator,
     #[cfg(target_os = "ios")]
-    pointer_active: bool,
+    pointer_lock: rera21_input::PointerLockPolicy,
     #[cfg(target_os = "ios")]
-    pointer_lock_requested: bool,
+    canvas_touch: rera21_input::CanvasTouch,
     #[cfg(target_os = "ios")]
-    pointer_locked: bool,
-    #[cfg(target_os = "ios")]
-    pointer_lock_disabled: bool,
+    canvas_touch_epoch: Instant,
     #[cfg(target_os = "macos")]
     mouse: mac_mouse::Mouse,
     cursor_physical: Option<(f64, f64)>,
@@ -465,7 +461,8 @@ impl App {
     fn clear_presses(&mut self) {
         #[cfg(target_os = "ios")]
         {
-            self.scroll_accum = 0.0;
+            self.scroll_accum.reset();
+            self.canvas_touch.reset();
         }
         self.game.clear_keys();
         self.modifiers = ModifiersState::empty();
@@ -482,6 +479,8 @@ impl App {
     }
 
     fn leave_canvas(&mut self) {
+        #[cfg(target_os = "ios")]
+        self.canvas_touch.reset();
         self.game.cancel_contacts();
         self.dragging = false;
         self.pointer_logical = None;
@@ -520,9 +519,11 @@ impl App {
             self.clear_presses();
         }
         #[cfg(target_os = "ios")]
-        if self.pointer_locked && (size.width, size.height) != (self.surface_w, self.surface_h) {
-            self.pointer_active = false;
-            self.pointer_locked = false;
+        if self.pointer_lock.locked()
+            && (size.width, size.height) != (self.surface_w, self.surface_h)
+        {
+            self.pointer_lock.on_pointer_left();
+            self.pointer_lock.on_lock_changed(false);
             self.sync_ios_pointer_lock();
             self.clear_presses();
         }
@@ -1086,8 +1087,39 @@ impl App {
     fn on_touch(&mut self, touch: winit::event::Touch) {
         #[cfg(target_os = "ios")]
         {
-            self.pointer_active = false;
+            self.pointer_lock.on_touch();
             self.sync_ios_pointer_lock();
+            self.game.set_input_source(rera21_input::InputSource::Touch);
+            if !self.game.is_mobile_hud() && crate::host_hooks::hardware_input_present() {
+                use rera21_input::TouchPhase;
+                use winit::event::TouchPhase as WinitPhase;
+                let phase = match touch.phase {
+                    WinitPhase::Started => TouchPhase::Started,
+                    WinitPhase::Moved => TouchPhase::Moved,
+                    WinitPhase::Ended => TouchPhase::Ended,
+                    WinitPhase::Cancelled => TouchPhase::Cancelled,
+                };
+                let pos = (touch.location.x, touch.location.y);
+                let (surface_w, surface_h, canvas_size) =
+                    (self.surface_w, self.surface_h, self.canvas_size());
+                let to_logical =
+                    |x, y| crate::present::logical_for(surface_w, surface_h, x, y, canvas_size);
+                let now_ms = self.canvas_touch_epoch.elapsed().as_millis() as u64;
+                let actions = {
+                    let game = &self.game;
+                    self.canvas_touch.handle(
+                        touch.id,
+                        phase,
+                        pos,
+                        now_ms,
+                        to_logical,
+                        |lx, ly| game.canvas_touch_zone(lx, ly),
+                        |lx, ly| game.canvas_has_radar_action(lx, ly),
+                    )
+                };
+                self.dispatch_canvas_touch_actions(actions, Some(pos));
+                return;
+            }
         }
         use rera21_client::{surface::Contact, touch::Phase};
         use winit::event::TouchPhase;
@@ -1147,20 +1179,116 @@ impl App {
     }
 
     #[cfg(target_os = "ios")]
+    fn dispatch_canvas_touch_actions(
+        &mut self,
+        actions: Vec<rera21_input::TouchAction>,
+        pos: Option<(f64, f64)>,
+    ) {
+        use rera21_input::{TouchAction, TouchZone};
+        let (shift, ctrl, alt) = (self.shift(), self.ctrl(), self.modifiers.alt_key());
+        for action in actions {
+            match action {
+                TouchAction::Tap { lx, ly } => {
+                    self.dragging = false;
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                    self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
+                    self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
+                    self.cursor_physical = None;
+                    self.game.clear_canvas_touch_hover();
+                }
+                TouchAction::Start { lx, ly } => {
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.dragging = true;
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                    self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
+                }
+                TouchAction::Move { lx, ly } => {
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                }
+                TouchAction::End { lx, ly } => {
+                    self.dragging = false;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
+                    self.cursor_physical = None;
+                    self.game.clear_canvas_touch_hover();
+                }
+                TouchAction::Hover { lx, ly } => {
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                }
+                TouchAction::RightClick { lx, ly } => {
+                    self.dragging = false;
+                    self.pointer_logical = None;
+                    self.game.leave_canvas();
+                    self.cursor_physical = pos;
+                    self.pointer_logical = Some((lx, ly));
+                    self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                    self.game
+                        .pointer_with_alt("rightdown", lx, ly, shift, ctrl, alt);
+                    self.game
+                        .pointer_with_alt("rightup", lx, ly, shift, ctrl, alt);
+                    self.cursor_physical = None;
+                    self.game.clear_canvas_touch_hover();
+                }
+                TouchAction::Pan { from, to } => {
+                    self.dragging = false;
+                    self.game.leave_canvas();
+                    self.game.pointer_pan(from, to);
+                }
+                TouchAction::Zoom { ratio, lx, ly } => {
+                    self.dragging = false;
+                    self.game.pointer_zoom(ratio, (lx, ly));
+                }
+                TouchAction::Scroll { lines } => {
+                    self.dragging = false;
+                    self.game.canvas_scroll(lines);
+                }
+                TouchAction::RadarPan { lx, ly } => {
+                    self.dragging = false;
+                    let _ = self.game.canvas_radar_pan(lx, ly);
+                }
+                TouchAction::AimEnd { lx, ly } => {
+                    self.dragging = false;
+                    if matches!(
+                        self.game.canvas_touch_zone(lx, ly),
+                        TouchZone::Field | TouchZone::FieldAiming
+                    ) {
+                        self.pointer_logical = Some((lx, ly));
+                        self.game.pointer_with_alt("move", lx, ly, shift, ctrl, alt);
+                        self.game.pointer_with_alt("down", lx, ly, shift, ctrl, alt);
+                        self.game.pointer_with_alt("up", lx, ly, shift, ctrl, alt);
+                    } else {
+                        self.game.leave_canvas();
+                    }
+                    self.cursor_physical = None;
+                    self.game.clear_canvas_touch_hover();
+                }
+                TouchAction::Cancel => {
+                    self.dragging = false;
+                    self.leave_canvas();
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "ios")]
     fn sync_ios_pointer_lock(&mut self) {
-        let want = self.live_input()
-            && !self.measuring()
-            && !self.finished
-            && self.pointer_active
-            && crate::pointer::eligible(
-                self.game.running(),
-                self.cursor_hidden,
-                self.pointer_logical.is_some(),
-            )
-            && !self.modifiers.super_key()
-            && !self.pointer_lock_disabled;
-        if want != self.pointer_lock_requested {
-            self.pointer_lock_requested = want;
+        let inputs = rera21_input::PointerLockInputs {
+            live_input: self.live_input(),
+            measuring: self.measuring(),
+            finished: self.finished,
+            running: self.game.running(),
+            cursor_painted: self.cursor_hidden,
+            has_pointer_pos: self.pointer_logical.is_some(),
+            super_held: self.modifiers.super_key(),
+        };
+        if let Some(want) = self.pointer_lock.sync(inputs) {
             crate::host_hooks::notify_pointer_lock(want);
         }
     }
@@ -1185,7 +1313,7 @@ impl App {
         use crate::host_hooks::HostInputEvent;
         match event {
             HostInputEvent::Modifiers { flags } => {
-                self.modifiers = modifiers_from_bits(flags);
+                self.modifiers = modifiers_to_winit(rera21_input::Modifiers::from_bits(flags));
                 if self.live_input() {
                     self.game.pointer_modifiers(
                         self.shift(),
@@ -1195,20 +1323,24 @@ impl App {
                 }
             }
             HostInputEvent::CursorMoved { x, y } => {
-                if self.pointer_locked {
+                if self.pointer_lock.locked() {
                     return;
                 }
                 if self.live_input() {
+                    self.game
+                        .set_input_source(rera21_input::InputSource::Pointer);
                     self.game.use_mouse();
                 }
-                self.pointer_active = true;
+                self.pointer_lock.on_pointer_activity();
                 self.game.discard_prepared_view();
                 self.on_cursor(x, y);
             }
             HostInputEvent::PointerDelta { dx, dy } => {
-                if !self.pointer_locked || !self.live_input() {
+                if !self.pointer_lock.locked() || !self.live_input() {
                     return;
                 }
+                self.game
+                    .set_input_source(rera21_input::InputSource::Pointer);
                 self.game.use_mouse();
                 let at = self.cursor_physical.unwrap_or((
                     f64::from(self.surface_w) * 0.5,
@@ -1225,16 +1357,16 @@ impl App {
                     at,
                     (dx, dy),
                 ) {
-                    self.pointer_active = true;
+                    self.pointer_lock.on_pointer_activity();
                     self.game.discard_prepared_view();
                     self.on_cursor(x, y);
                 }
             }
             HostInputEvent::PointerLockChanged { locked } => {
-                self.pointer_locked = locked;
+                self.pointer_lock.on_lock_changed(locked);
             }
             HostInputEvent::CursorLeft => {
-                self.pointer_active = false;
+                self.pointer_lock.on_pointer_left();
                 self.set_cursor_hidden(false);
                 self.cursor_physical = None;
                 if self.live_input() {
@@ -1242,12 +1374,16 @@ impl App {
                 }
             }
             HostInputEvent::MouseButton { button, pressed } => {
-                let mouse_button = match button {
-                    0 => MouseButton::Left,
-                    1 => MouseButton::Right,
-                    2 => MouseButton::Middle,
-                    _ => return,
+                let mouse_button = match rera21_input::MouseButton::from_index(button) {
+                    Some(rera21_input::MouseButton::Left) => MouseButton::Left,
+                    Some(rera21_input::MouseButton::Right) => MouseButton::Right,
+                    Some(rera21_input::MouseButton::Middle) => MouseButton::Middle,
+                    None => return,
                 };
+                if pressed && self.live_input() {
+                    self.game
+                        .set_input_source(rera21_input::InputSource::Pointer);
+                }
                 if self.showing_title()
                     && self.visibility.accepts_input(self.focused)
                     && button == 0
@@ -1305,13 +1441,13 @@ impl App {
                         }
                     }
                 } else if !continuous {
-                    self.scroll_accum = 0.0;
+                    self.scroll_accum.reset();
                     let lines = (dy / 30.0) as f32;
                     if lines.is_finite() && lines != 0.0 {
                         self.game.wheel_lines(lines);
                     }
                 } else {
-                    let steps = accumulate_trackpad_scroll(&mut self.scroll_accum, dy);
+                    let steps = self.scroll_accum.push(dy);
                     if steps != 0.0 {
                         self.game.wheel_lines(steps);
                     }
@@ -1326,9 +1462,10 @@ impl App {
                 }
             }
             HostInputEvent::Key { hid_usage, pressed } => {
-                let Some(code) = hid_usage_to_keycode(hid_usage) else {
+                let Some(key) = rera21_input::PhysicalKey::from_hid_usage(hid_usage) else {
                     return;
                 };
+                let code = physical_key_to_winit(key);
                 if self.showing_title() && self.visibility.accepts_input(self.focused) {
                     if pressed {
                         let _ = self.title.handle_key_press(code);
@@ -1338,9 +1475,12 @@ impl App {
                 if !self.live_input() {
                     return;
                 }
-                if self.modifiers.super_key() && code == KeyCode::KeyG && self.game.running() {
+                if self.modifiers.super_key()
+                    && key == rera21_input::PhysicalKey::KeyG
+                    && self.game.running()
+                {
                     if pressed {
-                        self.pointer_lock_disabled = !self.pointer_lock_disabled;
+                        self.pointer_lock.toggle_user_disabled();
                         self.sync_ios_pointer_lock();
                     }
                     return;
@@ -1348,16 +1488,16 @@ impl App {
                 self.game.discard_prepared_view();
                 if self.game.text_input_area().is_some() {
                     if pressed && (self.modifiers.super_key() || self.modifiers.control_key()) {
-                        if code == KeyCode::KeyA {
+                        if key == rera21_input::PhysicalKey::KeyA {
                             self.game.select_all_text();
-                        } else if code == KeyCode::KeyV {
+                        } else if key == rera21_input::PhysicalKey::KeyV {
                             if let Some(page) = &mut self.game.asset_page {
                                 page.paste();
                             } else if let Some(text) = crate::host_hooks::read_clipboard() {
                                 self.game.input_text(text.trim());
                             }
                         }
-                    } else if pressed && is_text_editing_passthrough_key(code) {
+                    } else if pressed && key.is_text_editing_passthrough() {
                         self.on_physical_key(code, true, false);
                     }
                     return;
@@ -1501,7 +1641,7 @@ impl ApplicationHandler for App {
         self.mouse.release(None);
         #[cfg(target_os = "ios")]
         {
-            self.pointer_locked = false;
+            self.pointer_lock.on_lock_changed(false);
             self.sync_ios_pointer_lock();
             self.game.set_audio_active(false);
         }
@@ -1810,9 +1950,28 @@ impl ApplicationHandler for App {
         }
         #[cfg(target_os = "ios")]
         {
+            if crate::host_hooks::hardware_input_present() && self.game.is_mobile_hud() {
+                self.game.use_mouse();
+                if self.visibility.drawable()
+                    && let Some(window) = self.window.as_ref()
+                {
+                    window.request_redraw();
+                }
+            }
             let picked = self.poll_picked_path();
             let input = self.drain_host_inputs();
-            if (picked || input)
+            let long_press = if self.live_input() {
+                let now_ms = self.canvas_touch_epoch.elapsed().as_millis() as u64;
+                let actions = self.canvas_touch.poll_long_press(now_ms);
+                let fired = !actions.is_empty();
+                if fired {
+                    self.dispatch_canvas_touch_actions(actions, None);
+                }
+                fired
+            } else {
+                false
+            };
+            if (picked || input || long_press)
                 && self.visibility.drawable()
                 && let Some(window) = self.window.as_ref()
             {
@@ -1857,7 +2016,19 @@ impl ApplicationHandler for App {
             return;
         }
 
+        #[cfg(target_os = "ios")]
+        let (draw, mut flow) = self.dispatch(self.visibility.host_available());
+        #[cfg(not(target_os = "ios"))]
         let (draw, flow) = self.dispatch(self.visibility.host_available());
+        #[cfg(target_os = "ios")]
+        if let Some(deadline_ms) = self.canvas_touch.long_press_deadline_ms() {
+            let deadline = self.canvas_touch_epoch + Duration::from_millis(deadline_ms);
+            flow = match flow {
+                ControlFlow::WaitUntil(existing) => ControlFlow::WaitUntil(existing.min(deadline)),
+                ControlFlow::Wait => ControlFlow::WaitUntil(deadline),
+                ControlFlow::Poll => ControlFlow::Poll,
+            };
+        }
         if draw {
             if !self.visibility.drawable() {
                 // An occluded window may never receive RedrawRequested.
@@ -2002,171 +2173,132 @@ fn wheel_lines(delta: MouseScrollDelta) -> Option<f32> {
 }
 
 #[cfg(any(target_os = "ios", test))]
-const TRACKPAD_SCROLL_STEP_PT: f64 = 24.0;
-
-#[cfg(any(target_os = "ios", test))]
-fn modifiers_from_bits(flags: u8) -> ModifiersState {
+fn modifiers_to_winit(mods: rera21_input::Modifiers) -> ModifiersState {
     let mut state = ModifiersState::empty();
-    if flags & 1 != 0 {
+    if mods.shift() {
         state |= ModifiersState::SHIFT;
     }
-    if flags & 2 != 0 {
+    if mods.ctrl() {
         state |= ModifiersState::CONTROL;
     }
-    if flags & 4 != 0 {
+    if mods.alt() {
         state |= ModifiersState::ALT;
     }
-    if flags & 8 != 0 {
+    if mods.super_key() {
         state |= ModifiersState::SUPER;
     }
     state
 }
 
 #[cfg(any(target_os = "ios", test))]
-fn is_text_editing_passthrough_key(code: KeyCode) -> bool {
-    matches!(
-        code,
-        KeyCode::Enter
-            | KeyCode::NumpadEnter
-            | KeyCode::Escape
-            | KeyCode::Tab
-            | KeyCode::Delete
-            | KeyCode::ArrowLeft
-            | KeyCode::ArrowRight
-            | KeyCode::ArrowUp
-            | KeyCode::ArrowDown
-            | KeyCode::Home
-            | KeyCode::End
-    )
-}
-
-#[cfg(any(target_os = "ios", test))]
-fn accumulate_trackpad_scroll(accum: &mut f64, delta_pt: f64) -> f32 {
-    if !delta_pt.is_finite() || delta_pt == 0.0 {
-        return 0.0;
+fn physical_key_to_winit(key: rera21_input::PhysicalKey) -> KeyCode {
+    use rera21_input::PhysicalKey as P;
+    match key {
+        P::KeyA => KeyCode::KeyA,
+        P::KeyB => KeyCode::KeyB,
+        P::KeyC => KeyCode::KeyC,
+        P::KeyD => KeyCode::KeyD,
+        P::KeyE => KeyCode::KeyE,
+        P::KeyF => KeyCode::KeyF,
+        P::KeyG => KeyCode::KeyG,
+        P::KeyH => KeyCode::KeyH,
+        P::KeyI => KeyCode::KeyI,
+        P::KeyJ => KeyCode::KeyJ,
+        P::KeyK => KeyCode::KeyK,
+        P::KeyL => KeyCode::KeyL,
+        P::KeyM => KeyCode::KeyM,
+        P::KeyN => KeyCode::KeyN,
+        P::KeyO => KeyCode::KeyO,
+        P::KeyP => KeyCode::KeyP,
+        P::KeyQ => KeyCode::KeyQ,
+        P::KeyR => KeyCode::KeyR,
+        P::KeyS => KeyCode::KeyS,
+        P::KeyT => KeyCode::KeyT,
+        P::KeyU => KeyCode::KeyU,
+        P::KeyV => KeyCode::KeyV,
+        P::KeyW => KeyCode::KeyW,
+        P::KeyX => KeyCode::KeyX,
+        P::KeyY => KeyCode::KeyY,
+        P::KeyZ => KeyCode::KeyZ,
+        P::Digit0 => KeyCode::Digit0,
+        P::Digit1 => KeyCode::Digit1,
+        P::Digit2 => KeyCode::Digit2,
+        P::Digit3 => KeyCode::Digit3,
+        P::Digit4 => KeyCode::Digit4,
+        P::Digit5 => KeyCode::Digit5,
+        P::Digit6 => KeyCode::Digit6,
+        P::Digit7 => KeyCode::Digit7,
+        P::Digit8 => KeyCode::Digit8,
+        P::Digit9 => KeyCode::Digit9,
+        P::Enter => KeyCode::Enter,
+        P::Escape => KeyCode::Escape,
+        P::Backspace => KeyCode::Backspace,
+        P::Tab => KeyCode::Tab,
+        P::Space => KeyCode::Space,
+        P::Minus => KeyCode::Minus,
+        P::Equal => KeyCode::Equal,
+        P::BracketLeft => KeyCode::BracketLeft,
+        P::BracketRight => KeyCode::BracketRight,
+        P::Backslash => KeyCode::Backslash,
+        P::Semicolon => KeyCode::Semicolon,
+        P::Quote => KeyCode::Quote,
+        P::Backquote => KeyCode::Backquote,
+        P::Comma => KeyCode::Comma,
+        P::Period => KeyCode::Period,
+        P::Slash => KeyCode::Slash,
+        P::CapsLock => KeyCode::CapsLock,
+        P::F1 => KeyCode::F1,
+        P::F2 => KeyCode::F2,
+        P::F3 => KeyCode::F3,
+        P::F4 => KeyCode::F4,
+        P::F5 => KeyCode::F5,
+        P::F6 => KeyCode::F6,
+        P::F7 => KeyCode::F7,
+        P::F8 => KeyCode::F8,
+        P::F9 => KeyCode::F9,
+        P::F10 => KeyCode::F10,
+        P::F11 => KeyCode::F11,
+        P::F12 => KeyCode::F12,
+        P::F13 => KeyCode::F13,
+        P::F14 => KeyCode::F14,
+        P::F15 => KeyCode::F15,
+        P::F16 => KeyCode::F16,
+        P::F17 => KeyCode::F17,
+        P::F18 => KeyCode::F18,
+        P::F19 => KeyCode::F19,
+        P::F20 => KeyCode::F20,
+        P::PrintScreen => KeyCode::PrintScreen,
+        P::ScrollLock => KeyCode::ScrollLock,
+        P::Pause => KeyCode::Pause,
+        P::Insert => KeyCode::Insert,
+        P::Home => KeyCode::Home,
+        P::PageUp => KeyCode::PageUp,
+        P::Delete => KeyCode::Delete,
+        P::End => KeyCode::End,
+        P::PageDown => KeyCode::PageDown,
+        P::ArrowRight => KeyCode::ArrowRight,
+        P::ArrowLeft => KeyCode::ArrowLeft,
+        P::ArrowDown => KeyCode::ArrowDown,
+        P::ArrowUp => KeyCode::ArrowUp,
+        P::NumLock => KeyCode::NumLock,
+        P::NumpadDivide => KeyCode::NumpadDivide,
+        P::NumpadMultiply => KeyCode::NumpadMultiply,
+        P::NumpadSubtract => KeyCode::NumpadSubtract,
+        P::NumpadAdd => KeyCode::NumpadAdd,
+        P::NumpadEnter => KeyCode::NumpadEnter,
+        P::Numpad0 => KeyCode::Numpad0,
+        P::Numpad1 => KeyCode::Numpad1,
+        P::Numpad2 => KeyCode::Numpad2,
+        P::Numpad3 => KeyCode::Numpad3,
+        P::Numpad4 => KeyCode::Numpad4,
+        P::Numpad5 => KeyCode::Numpad5,
+        P::Numpad6 => KeyCode::Numpad6,
+        P::Numpad7 => KeyCode::Numpad7,
+        P::Numpad8 => KeyCode::Numpad8,
+        P::Numpad9 => KeyCode::Numpad9,
+        P::NumpadDecimal => KeyCode::NumpadDecimal,
+        P::NumpadEqual => KeyCode::NumpadEqual,
     }
-    if *accum != 0.0 && accum.signum() != delta_pt.signum() {
-        *accum = 0.0;
-    }
-    *accum += delta_pt;
-    let steps = (*accum / TRACKPAD_SCROLL_STEP_PT).trunc();
-    if steps != 0.0 {
-        *accum -= steps * TRACKPAD_SCROLL_STEP_PT;
-    }
-    steps as f32
-}
-
-/// Map USB HID Usage Page 0x07 (Keyboard/Keypad) codes to `winit::keyboard::KeyCode`.
-/// Modifier usages (`0xE0..=0xE7`) are delivered separately via `Modifiers`.
-#[cfg(any(target_os = "ios", test))]
-fn hid_usage_to_keycode(usage: u32) -> Option<KeyCode> {
-    Some(match usage {
-        0x04 => KeyCode::KeyA,
-        0x05 => KeyCode::KeyB,
-        0x06 => KeyCode::KeyC,
-        0x07 => KeyCode::KeyD,
-        0x08 => KeyCode::KeyE,
-        0x09 => KeyCode::KeyF,
-        0x0A => KeyCode::KeyG,
-        0x0B => KeyCode::KeyH,
-        0x0C => KeyCode::KeyI,
-        0x0D => KeyCode::KeyJ,
-        0x0E => KeyCode::KeyK,
-        0x0F => KeyCode::KeyL,
-        0x10 => KeyCode::KeyM,
-        0x11 => KeyCode::KeyN,
-        0x12 => KeyCode::KeyO,
-        0x13 => KeyCode::KeyP,
-        0x14 => KeyCode::KeyQ,
-        0x15 => KeyCode::KeyR,
-        0x16 => KeyCode::KeyS,
-        0x17 => KeyCode::KeyT,
-        0x18 => KeyCode::KeyU,
-        0x19 => KeyCode::KeyV,
-        0x1A => KeyCode::KeyW,
-        0x1B => KeyCode::KeyX,
-        0x1C => KeyCode::KeyY,
-        0x1D => KeyCode::KeyZ,
-        0x1E => KeyCode::Digit1,
-        0x1F => KeyCode::Digit2,
-        0x20 => KeyCode::Digit3,
-        0x21 => KeyCode::Digit4,
-        0x22 => KeyCode::Digit5,
-        0x23 => KeyCode::Digit6,
-        0x24 => KeyCode::Digit7,
-        0x25 => KeyCode::Digit8,
-        0x26 => KeyCode::Digit9,
-        0x27 => KeyCode::Digit0,
-        0x28 => KeyCode::Enter,
-        0x29 => KeyCode::Escape,
-        0x2A => KeyCode::Backspace,
-        0x2B => KeyCode::Tab,
-        0x2C => KeyCode::Space,
-        0x2D => KeyCode::Minus,
-        0x2E => KeyCode::Equal,
-        0x2F => KeyCode::BracketLeft,
-        0x30 => KeyCode::BracketRight,
-        0x31 => KeyCode::Backslash,
-        0x33 => KeyCode::Semicolon,
-        0x34 => KeyCode::Quote,
-        0x35 => KeyCode::Backquote,
-        0x36 => KeyCode::Comma,
-        0x37 => KeyCode::Period,
-        0x38 => KeyCode::Slash,
-        0x39 => KeyCode::CapsLock,
-        0x3A => KeyCode::F1,
-        0x3B => KeyCode::F2,
-        0x3C => KeyCode::F3,
-        0x3D => KeyCode::F4,
-        0x3E => KeyCode::F5,
-        0x3F => KeyCode::F6,
-        0x40 => KeyCode::F7,
-        0x41 => KeyCode::F8,
-        0x42 => KeyCode::F9,
-        0x43 => KeyCode::F10,
-        0x44 => KeyCode::F11,
-        0x45 => KeyCode::F12,
-        0x46 => KeyCode::PrintScreen,
-        0x47 => KeyCode::ScrollLock,
-        0x48 => KeyCode::Pause,
-        0x49 => KeyCode::Insert,
-        0x4A => KeyCode::Home,
-        0x4B => KeyCode::PageUp,
-        0x4C => KeyCode::Delete,
-        0x4D => KeyCode::End,
-        0x4E => KeyCode::PageDown,
-        0x4F => KeyCode::ArrowRight,
-        0x50 => KeyCode::ArrowLeft,
-        0x51 => KeyCode::ArrowDown,
-        0x52 => KeyCode::ArrowUp,
-        0x53 => KeyCode::NumLock,
-        0x54 => KeyCode::NumpadDivide,
-        0x55 => KeyCode::NumpadMultiply,
-        0x56 => KeyCode::NumpadSubtract,
-        0x57 => KeyCode::NumpadAdd,
-        0x58 => KeyCode::NumpadEnter,
-        0x59 => KeyCode::Numpad1,
-        0x5A => KeyCode::Numpad2,
-        0x5B => KeyCode::Numpad3,
-        0x5C => KeyCode::Numpad4,
-        0x5D => KeyCode::Numpad5,
-        0x5E => KeyCode::Numpad6,
-        0x5F => KeyCode::Numpad7,
-        0x60 => KeyCode::Numpad8,
-        0x61 => KeyCode::Numpad9,
-        0x62 => KeyCode::Numpad0,
-        0x63 => KeyCode::NumpadDecimal,
-        0x67 => KeyCode::NumpadEqual,
-        0x68 => KeyCode::F13,
-        0x69 => KeyCode::F14,
-        0x6A => KeyCode::F15,
-        0x6B => KeyCode::F16,
-        0x6C => KeyCode::F17,
-        0x6D => KeyCode::F18,
-        0x6E => KeyCode::F19,
-        0x6F => KeyCode::F20,
-        _ => return None,
-    })
 }
 
 pub(crate) fn write_png(path: &Path, canvas: &Canvas) -> Result<(), String> {

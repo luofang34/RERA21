@@ -499,58 +499,22 @@ fn suspended_visibility_blocks_drawing() {
 }
 
 #[test]
-fn hid_usage_maps_gameplay_and_command_keys() {
-    assert_eq!(hid_usage_to_keycode(0x04), Some(KeyCode::KeyA));
-    assert_eq!(hid_usage_to_keycode(0x1D), Some(KeyCode::KeyZ));
-    assert_eq!(hid_usage_to_keycode(0x1E), Some(KeyCode::Digit1));
-    assert_eq!(hid_usage_to_keycode(0x27), Some(KeyCode::Digit0));
-    assert_eq!(hid_usage_to_keycode(0x28), Some(KeyCode::Enter));
-    assert_eq!(hid_usage_to_keycode(0x29), Some(KeyCode::Escape));
-    assert_eq!(hid_usage_to_keycode(0x2A), Some(KeyCode::Backspace));
-    assert_eq!(hid_usage_to_keycode(0x2B), Some(KeyCode::Tab));
-    assert_eq!(hid_usage_to_keycode(0x2C), Some(KeyCode::Space));
-    assert_eq!(hid_usage_to_keycode(0x2D), Some(KeyCode::Minus));
-    assert_eq!(hid_usage_to_keycode(0x2E), Some(KeyCode::Equal));
-    assert_eq!(hid_usage_to_keycode(0x3A), Some(KeyCode::F1));
-    assert_eq!(hid_usage_to_keycode(0x45), Some(KeyCode::F12));
-    assert_eq!(hid_usage_to_keycode(0x4F), Some(KeyCode::ArrowRight));
-    assert_eq!(hid_usage_to_keycode(0x50), Some(KeyCode::ArrowLeft));
-    assert_eq!(hid_usage_to_keycode(0x51), Some(KeyCode::ArrowDown));
-    assert_eq!(hid_usage_to_keycode(0x52), Some(KeyCode::ArrowUp));
-    assert_eq!(hid_usage_to_keycode(0x58), Some(KeyCode::NumpadEnter));
-    assert_eq!(hid_usage_to_keycode(0x6F), Some(KeyCode::F20));
-    for usage in 0xE0..=0xE7 {
-        assert_eq!(hid_usage_to_keycode(usage), None);
-    }
-    assert_eq!(hid_usage_to_keycode(0x00), None);
-}
-
-#[test]
-fn modifiers_and_text_passthrough_helpers() {
-    assert_eq!(modifiers_from_bits(0), ModifiersState::empty());
-    let all = modifiers_from_bits(0b1111);
+fn winit_input_conversions_match_shared_input_crate() {
+    let key = rera21_input::PhysicalKey::from_hid_usage(0x04).expect("KeyA");
+    assert_eq!(physical_key_to_winit(key), KeyCode::KeyA);
+    assert_eq!(
+        physical_key_to_winit(rera21_input::PhysicalKey::ArrowRight),
+        KeyCode::ArrowRight
+    );
+    assert_eq!(
+        modifiers_to_winit(rera21_input::Modifiers::empty()),
+        ModifiersState::empty()
+    );
+    let all = modifiers_to_winit(rera21_input::Modifiers::from_bits(0b1111));
     assert!(all.shift_key());
     assert!(all.control_key());
     assert!(all.alt_key());
     assert!(all.super_key());
-
-    assert!(is_text_editing_passthrough_key(KeyCode::Enter));
-    assert!(is_text_editing_passthrough_key(KeyCode::Escape));
-    assert!(is_text_editing_passthrough_key(KeyCode::ArrowLeft));
-    assert!(is_text_editing_passthrough_key(KeyCode::Delete));
-    assert!(!is_text_editing_passthrough_key(KeyCode::KeyA));
-    assert!(!is_text_editing_passthrough_key(KeyCode::Backspace));
-}
-
-#[test]
-fn trackpad_scroll_accumulates_and_resets_on_reversal() {
-    let mut accum = 0.0;
-    assert_eq!(accumulate_trackpad_scroll(&mut accum, 10.0), 0.0);
-    assert_eq!(accumulate_trackpad_scroll(&mut accum, 16.0), 1.0);
-    assert!((accum - 2.0).abs() < 1e-6);
-    assert_eq!(accumulate_trackpad_scroll(&mut accum, -24.0), -1.0);
-    assert_eq!(accum, 0.0);
-    assert_eq!(accumulate_trackpad_scroll(&mut accum, f64::NAN), 0.0);
 }
 
 #[test]

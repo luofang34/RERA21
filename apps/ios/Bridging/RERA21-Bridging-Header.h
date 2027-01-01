@@ -7,6 +7,7 @@
 void rera21_ios_main(void);
 void rera21_ios_deliver_picked_path(const char *path);
 void rera21_ios_update_touch_insets(int32_t left, int32_t top, int32_t right, int32_t bottom);
+void rera21_ios_set_hardware_input_present(bool present);
 void rera21_ios_cursor_moved(double x, double y);
 void rera21_ios_cursor_left(void);
 void rera21_ios_pointer_delta(double dx, double dy);

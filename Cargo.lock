@@ -2074,6 +2074,7 @@ dependencies = [
  "pollster",
  "rera21-assets",
  "rera21-client",
+ "rera21-input",
  "rera21-match",
  "rera21-media",
  "rera21-profiles",
@@ -2094,6 +2095,10 @@ dependencies = [
  "winit",
  "zip",
 ]
+
+[[package]]
+name = "rera21-input"
+version = "0.0.4"
 
 [[package]]
 name = "rera21-ios"

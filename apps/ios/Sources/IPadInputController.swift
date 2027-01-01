@@ -185,6 +185,8 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
     private var lastModifiers: UInt8 = 0
     private var observers: [NSObjectProtocol] = []
     private var pointerLockInstalled = false
+    private var observedIndirectPointer = false
+    private var reportedHardwareInput: Bool?
 
     private var effectivePrefersPointerLocked: Bool {
         pointerLockRequested && isAppActive && !hasModalPresented && !GCMouse.mice().isEmpty
@@ -195,6 +197,30 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
             return false
         }
         return root.presentedViewController != nil
+    }
+
+    /// Probe attached hardware keyboard / mouse before Rust creates `Game` so
+    /// iPad Pro with Magic Keyboard starts straight in classic desktop HUD mode.
+    func detectInitialHardwareInput() {
+        updateHardwareInputPresence(force: true)
+    }
+
+    private func updateHardwareInputPresence(force: Bool = false) {
+        let present =
+            GCKeyboard.coalesced != nil
+            || !GCMouse.mice().isEmpty
+            || observedIndirectPointer
+        if force || reportedHardwareInput != present {
+            reportedHardwareInput = present
+            rera21_ios_set_hardware_input_present(present)
+        }
+    }
+
+    private func markIndirectPointerObserved() {
+        if !observedIndirectPointer {
+            observedIndirectPointer = true
+            updateHardwareInputPresence()
+        }
     }
 
     private func emitModifiersIfChanged(_ bits: UInt8) {
@@ -242,6 +268,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         let pointer = IndirectPointerGestureRecognizer(target: nil, action: nil)
         pointer.delegate = self
         pointer.onSyncModifiers = { [weak self] flags in
+            self?.markIndirectPointerObserved()
             self?.syncFallbackModifiers(flags)
         }
         view.addGestureRecognizer(pointer)
@@ -342,6 +369,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
             if let mouse = note.object as? GCMouse {
                 self?.bind(mouse: mouse)
             }
+            self?.updateHardwareInputPresence()
             self?.updatePointerLockPreference()
         }
         let disconnect = center.addObserver(
@@ -351,6 +379,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         ) { [weak self] _ in
             guard let self else { return }
             self.releaseLockedButtons()
+            self.updateHardwareInputPresence()
             self.updatePointerLockPreference()
         }
         let lockChanged = center.addObserver(
@@ -444,6 +473,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
             if let keyboard = note.object as? GCKeyboard {
                 self?.bind(keyboard: keyboard)
             }
+            self?.updateHardwareInputPresence()
         }
         let disconnect = center.addObserver(
             forName: .GCKeyboardDidDisconnect,
@@ -451,11 +481,13 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
             queue: .main
         ) { [weak self] _ in
             self?.emitModifiersIfChanged(0)
+            self?.updateHardwareInputPresence()
         }
         observers.append(contentsOf: [connect, disconnect])
         if let keyboard = GCKeyboard.coalesced {
             bind(keyboard: keyboard)
         }
+        updateHardwareInputPresence()
     }
 
     private func bind(keyboard: GCKeyboard) {
@@ -590,6 +622,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         let location = recognizer.location(in: view)
         switch recognizer.state {
         case .began, .changed:
+            markIndirectPointerObserved()
             syncFallbackModifiers(recognizer.modifierFlags)
             let (x, y) = physicalPoint(of: location, in: view)
             rera21_ios_cursor_moved(x, y)
@@ -616,6 +649,7 @@ final class IPadInputController: NSObject, UIGestureRecognizerDelegate, UIPointe
         let translation = recognizer.translation(in: view)
         switch recognizer.state {
         case .began:
+            markIndirectPointerObserved()
             syncFallbackModifiers(recognizer.modifierFlags)
             let (x, y) = physicalPoint(of: recognizer.location(in: view), in: view)
             rera21_ios_cursor_moved(x, y)

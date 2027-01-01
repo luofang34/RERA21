@@ -57,7 +57,8 @@ use browser::{host_audio, host_files, host_font, host_read};
 pub use host_hooks::set_android_resumed;
 #[cfg(target_os = "ios")]
 pub use host_hooks::{
-    HostInputEvent, push_host_input, set_cursor_visibility_hook, set_pointer_lock_hook,
+    HostInputEvent, push_host_input, set_cursor_visibility_hook, set_hardware_input_present,
+    set_pointer_lock_hook,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use host_hooks::{push_picked_path, set_clipboard_reader, set_file_picker};

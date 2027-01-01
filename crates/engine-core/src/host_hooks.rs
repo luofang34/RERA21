@@ -61,18 +61,27 @@ static PICKED_PATHS: Mutex<VecDeque<PathBuf>> = Mutex::new(VecDeque::new());
 /// Input event pushed from a native host shell (e.g. iPadOS trackpad, mouse,
 /// or hardware keyboard) when `winit` does not expose those events directly.
 #[cfg(any(target_os = "ios", test))]
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum HostInputEvent {
-    CursorMoved { x: f64, y: f64 },
-    CursorLeft,
-    MouseButton { button: u8, pressed: bool },
-    Scroll { dx: f64, dy: f64, continuous: bool },
-    PinchZoom { ratio: f64, x: f64, y: f64 },
-    Modifiers { flags: u8 },
-    Key { hid_usage: u32, pressed: bool },
-    PointerDelta { dx: f64, dy: f64 },
-    PointerLockChanged { locked: bool },
+pub use rera21_input::HostInputEvent;
+
+#[cfg(target_os = "ios")]
+static HARDWARE_INPUT_PRESENT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Publish whether a hardware keyboard, trackpad, or mouse is currently attached.
+/// Used on iOS/iPadOS so devices with physical input default to the classic
+/// desktop HUD instead of the floating mobile touch overlay.
+#[cfg(target_os = "ios")]
+pub fn set_hardware_input_present(present: bool) {
+    let changed =
+        HARDWARE_INPUT_PRESENT.swap(present, std::sync::atomic::Ordering::AcqRel) != present;
+    if changed {
+        wake_event_loop();
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn hardware_input_present() -> bool {
+    HARDWARE_INPUT_PRESENT.load(std::sync::atomic::Ordering::Acquire)
 }
 
 #[cfg(any(target_os = "ios", test))]

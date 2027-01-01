@@ -243,6 +243,11 @@ mod ios_bridge {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_set_hardware_input_present(present: bool) {
+        rera21_engine_core::set_hardware_input_present(present);
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn rera21_ios_deliver_picked_path(path: *const c_char) {
         if path.is_null() {
             return;
