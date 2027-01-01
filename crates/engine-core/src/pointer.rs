@@ -8,7 +8,7 @@ pub(crate) fn available(running: bool, has_cursor: bool) -> bool {
     running && has_cursor
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) fn eligible(running: bool, painted: bool, has_position: bool) -> bool {
     available(running, painted) && has_position
 }

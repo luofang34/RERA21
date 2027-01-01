@@ -497,3 +497,82 @@ fn suspended_visibility_blocks_drawing() {
     };
     assert!(!visibility.drawable());
 }
+
+#[test]
+fn hid_usage_maps_gameplay_and_command_keys() {
+    assert_eq!(hid_usage_to_keycode(0x04), Some(KeyCode::KeyA));
+    assert_eq!(hid_usage_to_keycode(0x1D), Some(KeyCode::KeyZ));
+    assert_eq!(hid_usage_to_keycode(0x1E), Some(KeyCode::Digit1));
+    assert_eq!(hid_usage_to_keycode(0x27), Some(KeyCode::Digit0));
+    assert_eq!(hid_usage_to_keycode(0x28), Some(KeyCode::Enter));
+    assert_eq!(hid_usage_to_keycode(0x29), Some(KeyCode::Escape));
+    assert_eq!(hid_usage_to_keycode(0x2A), Some(KeyCode::Backspace));
+    assert_eq!(hid_usage_to_keycode(0x2B), Some(KeyCode::Tab));
+    assert_eq!(hid_usage_to_keycode(0x2C), Some(KeyCode::Space));
+    assert_eq!(hid_usage_to_keycode(0x2D), Some(KeyCode::Minus));
+    assert_eq!(hid_usage_to_keycode(0x2E), Some(KeyCode::Equal));
+    assert_eq!(hid_usage_to_keycode(0x3A), Some(KeyCode::F1));
+    assert_eq!(hid_usage_to_keycode(0x45), Some(KeyCode::F12));
+    assert_eq!(hid_usage_to_keycode(0x4F), Some(KeyCode::ArrowRight));
+    assert_eq!(hid_usage_to_keycode(0x50), Some(KeyCode::ArrowLeft));
+    assert_eq!(hid_usage_to_keycode(0x51), Some(KeyCode::ArrowDown));
+    assert_eq!(hid_usage_to_keycode(0x52), Some(KeyCode::ArrowUp));
+    assert_eq!(hid_usage_to_keycode(0x58), Some(KeyCode::NumpadEnter));
+    assert_eq!(hid_usage_to_keycode(0x6F), Some(KeyCode::F20));
+    for usage in 0xE0..=0xE7 {
+        assert_eq!(hid_usage_to_keycode(usage), None);
+    }
+    assert_eq!(hid_usage_to_keycode(0x00), None);
+}
+
+#[test]
+fn modifiers_and_text_passthrough_helpers() {
+    assert_eq!(modifiers_from_bits(0), ModifiersState::empty());
+    let all = modifiers_from_bits(0b1111);
+    assert!(all.shift_key());
+    assert!(all.control_key());
+    assert!(all.alt_key());
+    assert!(all.super_key());
+
+    assert!(is_text_editing_passthrough_key(KeyCode::Enter));
+    assert!(is_text_editing_passthrough_key(KeyCode::Escape));
+    assert!(is_text_editing_passthrough_key(KeyCode::ArrowLeft));
+    assert!(is_text_editing_passthrough_key(KeyCode::Delete));
+    assert!(!is_text_editing_passthrough_key(KeyCode::KeyA));
+    assert!(!is_text_editing_passthrough_key(KeyCode::Backspace));
+}
+
+#[test]
+fn trackpad_scroll_accumulates_and_resets_on_reversal() {
+    let mut accum = 0.0;
+    assert_eq!(accumulate_trackpad_scroll(&mut accum, 10.0), 0.0);
+    assert_eq!(accumulate_trackpad_scroll(&mut accum, 16.0), 1.0);
+    assert!((accum - 2.0).abs() < 1e-6);
+    assert_eq!(accumulate_trackpad_scroll(&mut accum, -24.0), -1.0);
+    assert_eq!(accum, 0.0);
+    assert_eq!(accumulate_trackpad_scroll(&mut accum, f64::NAN), 0.0);
+}
+
+#[test]
+fn host_input_queue_preserves_fifo_order() {
+    use crate::host_hooks::{HostInputEvent, push_host_input, take_host_inputs};
+    let _ = take_host_inputs();
+    let e1 = HostInputEvent::CursorMoved { x: 10.0, y: 20.0 };
+    let e2 = HostInputEvent::MouseButton {
+        button: 1,
+        pressed: true,
+    };
+    let e3 = HostInputEvent::Key {
+        hid_usage: 0x29,
+        pressed: true,
+    };
+    let e4 = HostInputEvent::PointerDelta { dx: 4.5, dy: -3.0 };
+    let e5 = HostInputEvent::PointerLockChanged { locked: true };
+    push_host_input(e1);
+    push_host_input(e2);
+    push_host_input(e3);
+    push_host_input(e4);
+    push_host_input(e5);
+    assert_eq!(take_host_inputs(), vec![e1, e2, e3, e4, e5]);
+    assert!(take_host_inputs().is_empty());
+}

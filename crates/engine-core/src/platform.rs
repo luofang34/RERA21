@@ -112,6 +112,16 @@ pub fn run(
         visibility: Visibility::default(),
         surface_needs_resize: false,
         dragging: false,
+        #[cfg(target_os = "ios")]
+        scroll_accum: 0.0,
+        #[cfg(target_os = "ios")]
+        pointer_active: false,
+        #[cfg(target_os = "ios")]
+        pointer_lock_requested: false,
+        #[cfg(target_os = "ios")]
+        pointer_locked: false,
+        #[cfg(target_os = "ios")]
+        pointer_lock_disabled: false,
         #[cfg(target_os = "macos")]
         mouse: mac_mouse::Mouse::default(),
         cursor_physical: None,
@@ -148,6 +158,8 @@ pub fn run(
             builder.with_android_app(android_app);
         }
         let event_loop = builder.build().map_err(|e| format!("event loop: {e}"))?;
+        #[cfg(target_os = "ios")]
+        crate::host_hooks::set_event_loop_proxy(event_loop.create_proxy());
         event_loop.set_control_flow(ControlFlow::Wait);
         event_loop
             .run_app(app.as_mut())
@@ -251,6 +263,16 @@ struct App {
     visibility: Visibility,
     surface_needs_resize: bool,
     dragging: bool,
+    #[cfg(target_os = "ios")]
+    scroll_accum: f64,
+    #[cfg(target_os = "ios")]
+    pointer_active: bool,
+    #[cfg(target_os = "ios")]
+    pointer_lock_requested: bool,
+    #[cfg(target_os = "ios")]
+    pointer_locked: bool,
+    #[cfg(target_os = "ios")]
+    pointer_lock_disabled: bool,
     #[cfg(target_os = "macos")]
     mouse: mac_mouse::Mouse,
     cursor_physical: Option<(f64, f64)>,
@@ -401,6 +423,8 @@ impl App {
                 self.clear_presses();
             }
         }
+        #[cfg(target_os = "ios")]
+        self.sync_ios_pointer_lock();
     }
 
     fn update_visibility(&mut self) {
@@ -439,6 +463,10 @@ impl App {
     }
 
     fn clear_presses(&mut self) {
+        #[cfg(target_os = "ios")]
+        {
+            self.scroll_accum = 0.0;
+        }
         self.game.clear_keys();
         self.modifiers = ModifiersState::empty();
         self.cursor_physical = None;
@@ -489,6 +517,13 @@ impl App {
         #[cfg(target_os = "macos")]
         if self.mouse.locked() && (size.width, size.height) != (self.surface_w, self.surface_h) {
             self.mouse.release(None);
+            self.clear_presses();
+        }
+        #[cfg(target_os = "ios")]
+        if self.pointer_locked && (size.width, size.height) != (self.surface_w, self.surface_h) {
+            self.pointer_active = false;
+            self.pointer_locked = false;
+            self.sync_ios_pointer_lock();
             self.clear_presses();
         }
         self.game.cancel_contacts();
@@ -800,6 +835,8 @@ impl App {
         };
         let painted = pos.is_some_and(|p| self.game.draw_pointer(&mut self.canvas, p, wall_ms));
         self.set_cursor_hidden(painted && self.live_input());
+        #[cfg(target_os = "ios")]
+        self.sync_ios_pointer_lock();
 
         let submitting = Instant::now();
         let submit = input_done.map(|_| submitting);
@@ -925,6 +962,8 @@ impl App {
             && let Some(window) = &self.window
         {
             window.set_cursor_visible(!hidden);
+            #[cfg(target_os = "ios")]
+            crate::host_hooks::notify_cursor_hidden(hidden);
             self.cursor_hidden = hidden;
         }
     }
@@ -1045,6 +1084,11 @@ impl App {
     }
 
     fn on_touch(&mut self, touch: winit::event::Touch) {
+        #[cfg(target_os = "ios")]
+        {
+            self.pointer_active = false;
+            self.sync_ios_pointer_lock();
+        }
         use rera21_client::{surface::Contact, touch::Phase};
         use winit::event::TouchPhase;
         let phase = match touch.phase {
@@ -1063,6 +1107,264 @@ impl App {
         self.cursor_physical = None;
         self.pointer_logical = None;
         self.game.contact(contact.id, contact.phase, contact.pos);
+    }
+
+    fn on_physical_key(&mut self, code: KeyCode, down: bool, repeat: bool) {
+        if repeat {
+            return;
+        }
+        if self.game.in_shell() {
+            if down {
+                self.game.key(&format!("{code:?}"));
+            }
+        } else if let Some(chord) = Chord::physical(code, self.modifiers) {
+            self.game.key_event(chord, down);
+        }
+    }
+
+    fn sync_ime(&mut self, editing: Option<crate::menu::dialogs::Rect>) {
+        let edit_now = self.game.text_input_area();
+        if edit_now != editing
+            && let Some(window) = &self.window
+        {
+            window.set_ime_allowed(edit_now.is_some());
+            if let Some((left, top, width, height)) = edit_now
+                && let Some((x, y, w, h)) =
+                    crate::present::fit_for(self.surface_w, self.surface_h, self.canvas_size())
+            {
+                window.set_ime_cursor_area(
+                    winit::dpi::PhysicalPosition::new(
+                        (x + left as u32 * w / self.canvas.w as u32) as i32,
+                        (y + top as u32 * h / self.canvas.h as u32) as i32,
+                    ),
+                    PhysicalSize::new(
+                        width as u32 * w / self.canvas.w as u32,
+                        height as u32 * h / self.canvas.h as u32,
+                    ),
+                );
+            }
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn sync_ios_pointer_lock(&mut self) {
+        let want = self.live_input()
+            && !self.measuring()
+            && !self.finished
+            && self.pointer_active
+            && crate::pointer::eligible(
+                self.game.running(),
+                self.cursor_hidden,
+                self.pointer_logical.is_some(),
+            )
+            && !self.modifiers.super_key()
+            && !self.pointer_lock_disabled;
+        if want != self.pointer_lock_requested {
+            self.pointer_lock_requested = want;
+            crate::host_hooks::notify_pointer_lock(want);
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn drain_host_inputs(&mut self) -> bool {
+        let events = crate::host_hooks::take_host_inputs();
+        if events.is_empty() {
+            return false;
+        }
+        let editing = self.game.text_input_area();
+        for event in events {
+            self.handle_host_input(event);
+        }
+        self.sync_ios_pointer_lock();
+        self.sync_ime(editing);
+        true
+    }
+
+    #[cfg(target_os = "ios")]
+    fn handle_host_input(&mut self, event: crate::host_hooks::HostInputEvent) {
+        use crate::host_hooks::HostInputEvent;
+        match event {
+            HostInputEvent::Modifiers { flags } => {
+                self.modifiers = modifiers_from_bits(flags);
+                if self.live_input() {
+                    self.game.pointer_modifiers(
+                        self.shift(),
+                        self.ctrl(),
+                        self.modifiers.alt_key(),
+                    );
+                }
+            }
+            HostInputEvent::CursorMoved { x, y } => {
+                if self.pointer_locked {
+                    return;
+                }
+                if self.live_input() {
+                    self.game.use_mouse();
+                }
+                self.pointer_active = true;
+                self.game.discard_prepared_view();
+                self.on_cursor(x, y);
+            }
+            HostInputEvent::PointerDelta { dx, dy } => {
+                if !self.pointer_locked || !self.live_input() {
+                    return;
+                }
+                self.game.use_mouse();
+                let at = self.cursor_physical.unwrap_or((
+                    f64::from(self.surface_w) * 0.5,
+                    f64::from(self.surface_h) * 0.5,
+                ));
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map_or(1.0, |window| window.scale_factor());
+                if let Some((x, y)) = crate::pointer::advance(
+                    (self.surface_w, self.surface_h),
+                    self.canvas_size(),
+                    scale,
+                    at,
+                    (dx, dy),
+                ) {
+                    self.pointer_active = true;
+                    self.game.discard_prepared_view();
+                    self.on_cursor(x, y);
+                }
+            }
+            HostInputEvent::PointerLockChanged { locked } => {
+                self.pointer_locked = locked;
+            }
+            HostInputEvent::CursorLeft => {
+                self.pointer_active = false;
+                self.set_cursor_hidden(false);
+                self.cursor_physical = None;
+                if self.live_input() {
+                    self.leave_canvas();
+                }
+            }
+            HostInputEvent::MouseButton { button, pressed } => {
+                let mouse_button = match button {
+                    0 => MouseButton::Left,
+                    1 => MouseButton::Right,
+                    2 => MouseButton::Middle,
+                    _ => return,
+                };
+                if self.showing_title()
+                    && self.visibility.accepts_input(self.focused)
+                    && button == 0
+                    && pressed
+                {
+                    let _ = self.title.handle_pointer_press(
+                        self.cursor_physical,
+                        (self.surface_w, self.surface_h),
+                    );
+                    return;
+                }
+                let state = if pressed {
+                    ElementState::Pressed
+                } else {
+                    ElementState::Released
+                };
+                self.game.discard_prepared_view();
+                self.on_mouse(state, mouse_button);
+            }
+            HostInputEvent::Scroll { dx, dy, continuous } => {
+                if !self.live_input() {
+                    return;
+                }
+                self.game.discard_prepared_view();
+                let on_field = self
+                    .pointer_logical
+                    .is_some_and(|pt| self.game.pointer_on_field(pt));
+                if on_field
+                    && (self.ctrl()
+                        || self.game.display.applied().wheel == crate::display::WheelMode::Always)
+                {
+                    let lines = (dy / 30.0) as f32;
+                    if lines.is_finite() && lines != 0.0 {
+                        self.game.zoom_wheel(lines);
+                    }
+                } else if on_field && continuous {
+                    let scale = self
+                        .window
+                        .as_ref()
+                        .map_or(1.0, |window| window.scale_factor());
+                    if let Some((_, _, fit_w, fit_h)) =
+                        crate::present::fit_for(self.surface_w, self.surface_h, self.canvas_size())
+                        && fit_w > 0
+                        && fit_h > 0
+                    {
+                        let (cw, ch) = self.canvas_size();
+                        let dx_logical = (dx * scale * f64::from(cw) / f64::from(fit_w)).round();
+                        let dy_logical = (dy * scale * f64::from(ch) / f64::from(fit_h)).round();
+                        if dx_logical.is_finite()
+                            && dy_logical.is_finite()
+                            && (dx_logical != 0.0 || dy_logical != 0.0)
+                        {
+                            self.game
+                                .pointer_pan((0, 0), (dx_logical as i32, dy_logical as i32));
+                        }
+                    }
+                } else if !continuous {
+                    self.scroll_accum = 0.0;
+                    let lines = (dy / 30.0) as f32;
+                    if lines.is_finite() && lines != 0.0 {
+                        self.game.wheel_lines(lines);
+                    }
+                } else {
+                    let steps = accumulate_trackpad_scroll(&mut self.scroll_accum, dy);
+                    if steps != 0.0 {
+                        self.game.wheel_lines(steps);
+                    }
+                }
+            }
+            HostInputEvent::PinchZoom { ratio, x, y } => {
+                if self.live_input()
+                    && let Some((lx, ly)) = self.logical_point(x, y)
+                {
+                    self.game.discard_prepared_view();
+                    self.game.pointer_zoom(ratio, (lx, ly));
+                }
+            }
+            HostInputEvent::Key { hid_usage, pressed } => {
+                let Some(code) = hid_usage_to_keycode(hid_usage) else {
+                    return;
+                };
+                if self.showing_title() && self.visibility.accepts_input(self.focused) {
+                    if pressed {
+                        let _ = self.title.handle_key_press(code);
+                    }
+                    return;
+                }
+                if !self.live_input() {
+                    return;
+                }
+                if self.modifiers.super_key() && code == KeyCode::KeyG && self.game.running() {
+                    if pressed {
+                        self.pointer_lock_disabled = !self.pointer_lock_disabled;
+                        self.sync_ios_pointer_lock();
+                    }
+                    return;
+                }
+                self.game.discard_prepared_view();
+                if self.game.text_input_area().is_some() {
+                    if pressed && (self.modifiers.super_key() || self.modifiers.control_key()) {
+                        if code == KeyCode::KeyA {
+                            self.game.select_all_text();
+                        } else if code == KeyCode::KeyV {
+                            if let Some(page) = &mut self.game.asset_page {
+                                page.paste();
+                            } else if let Some(text) = crate::host_hooks::read_clipboard() {
+                                self.game.input_text(text.trim());
+                            }
+                        }
+                    } else if pressed && is_text_editing_passthrough_key(code) {
+                        self.on_physical_key(code, true, false);
+                    }
+                    return;
+                }
+                self.on_physical_key(code, pressed, false);
+            }
+        }
     }
 
     fn on_key(&mut self, event: KeyEvent) {
@@ -1128,13 +1430,7 @@ impl App {
             return;
         };
         let down = event.state == ElementState::Pressed;
-        if self.game.in_shell() {
-            if down {
-                self.game.key(&format!("{code:?}"));
-            }
-        } else if let Some(chord) = Chord::physical(code, self.modifiers) {
-            self.game.key_event(chord, down);
-        }
+        self.on_physical_key(code, down, false);
     }
 
     /// Preserve fractional vertical motion for camera input. A sidebar event
@@ -1204,7 +1500,11 @@ impl ApplicationHandler for App {
         #[cfg(target_os = "macos")]
         self.mouse.release(None);
         #[cfg(target_os = "ios")]
-        self.game.set_audio_active(false);
+        {
+            self.pointer_locked = false;
+            self.sync_ios_pointer_lock();
+            self.game.set_audio_active(false);
+        }
         self.visibility.suspended = true;
         self.update_visibility();
         // Android invalidates the native window when this callback returns.
@@ -1343,6 +1643,7 @@ impl ApplicationHandler for App {
             if let WindowEvent::ModifiersChanged(mods) = &event {
                 self.modifiers = mods.state();
             }
+            #[cfg(not(target_os = "ios"))]
             if let WindowEvent::KeyboardInput {
                 event: key,
                 is_synthetic: false,
@@ -1468,25 +1769,24 @@ impl ApplicationHandler for App {
         }
         #[cfg(target_os = "macos")]
         self.sync_mouse();
-        let edit_now = self.game.text_input_area();
-        if edit_now != editing
-            && let Some(window) = &self.window
+        #[cfg(target_os = "ios")]
+        self.sync_ios_pointer_lock();
+        self.sync_ime(editing);
+    }
+
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        #[cfg(target_os = "ios")]
         {
-            window.set_ime_allowed(edit_now.is_some());
-            if let Some((left, top, width, height)) = edit_now
-                && let Some((x, y, w, h)) =
-                    crate::present::fit_for(self.surface_w, self.surface_h, self.canvas_size())
+            if self.finished {
+                return;
+            }
+            let picked = self.poll_picked_path();
+            let input = self.drain_host_inputs();
+            if (picked || input)
+                && self.visibility.drawable()
+                && let Some(window) = self.window.as_ref()
             {
-                window.set_ime_cursor_area(
-                    winit::dpi::PhysicalPosition::new(
-                        (x + left as u32 * w / self.canvas.w as u32) as i32,
-                        (y + top as u32 * h / self.canvas.h as u32) as i32,
-                    ),
-                    PhysicalSize::new(
-                        width as u32 * w / self.canvas.w as u32,
-                        height as u32 * h / self.canvas.h as u32,
-                    ),
-                );
+                window.request_redraw();
             }
         }
     }
@@ -1508,7 +1808,23 @@ impl ApplicationHandler for App {
         if self.finished {
             return;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "ios")]
+        {
+            let picked = self.poll_picked_path();
+            let input = self.drain_host_inputs();
+            if (picked || input)
+                && self.visibility.drawable()
+                && let Some(window) = self.window.as_ref()
+            {
+                window.request_redraw();
+            }
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "ios"
+        )))]
         if self.poll_picked_path()
             && self.visibility.drawable()
             && let Some(window) = self.window.as_ref()
@@ -1666,6 +1982,7 @@ fn live_window_logical(max_w: f64, max_h: f64) -> LogicalSize<f64> {
     LogicalSize::new(TARGET_W * scale, TARGET_H * scale)
 }
 
+#[cfg(any(not(target_os = "ios"), test))]
 fn fullscreen_key(key: PhysicalKey, mods: ModifiersState) -> bool {
     (key == PhysicalKey::Code(KeyCode::F11) && mods.is_empty())
         || (mods == ModifiersState::ALT
@@ -1682,6 +1999,174 @@ fn wheel_lines(delta: MouseScrollDelta) -> Option<f32> {
         _ => return None,
     };
     (lines != 0. && lines.is_finite()).then_some(lines)
+}
+
+#[cfg(any(target_os = "ios", test))]
+const TRACKPAD_SCROLL_STEP_PT: f64 = 24.0;
+
+#[cfg(any(target_os = "ios", test))]
+fn modifiers_from_bits(flags: u8) -> ModifiersState {
+    let mut state = ModifiersState::empty();
+    if flags & 1 != 0 {
+        state |= ModifiersState::SHIFT;
+    }
+    if flags & 2 != 0 {
+        state |= ModifiersState::CONTROL;
+    }
+    if flags & 4 != 0 {
+        state |= ModifiersState::ALT;
+    }
+    if flags & 8 != 0 {
+        state |= ModifiersState::SUPER;
+    }
+    state
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn is_text_editing_passthrough_key(code: KeyCode) -> bool {
+    matches!(
+        code,
+        KeyCode::Enter
+            | KeyCode::NumpadEnter
+            | KeyCode::Escape
+            | KeyCode::Tab
+            | KeyCode::Delete
+            | KeyCode::ArrowLeft
+            | KeyCode::ArrowRight
+            | KeyCode::ArrowUp
+            | KeyCode::ArrowDown
+            | KeyCode::Home
+            | KeyCode::End
+    )
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn accumulate_trackpad_scroll(accum: &mut f64, delta_pt: f64) -> f32 {
+    if !delta_pt.is_finite() || delta_pt == 0.0 {
+        return 0.0;
+    }
+    if *accum != 0.0 && accum.signum() != delta_pt.signum() {
+        *accum = 0.0;
+    }
+    *accum += delta_pt;
+    let steps = (*accum / TRACKPAD_SCROLL_STEP_PT).trunc();
+    if steps != 0.0 {
+        *accum -= steps * TRACKPAD_SCROLL_STEP_PT;
+    }
+    steps as f32
+}
+
+/// Map USB HID Usage Page 0x07 (Keyboard/Keypad) codes to `winit::keyboard::KeyCode`.
+/// Modifier usages (`0xE0..=0xE7`) are delivered separately via `Modifiers`.
+#[cfg(any(target_os = "ios", test))]
+fn hid_usage_to_keycode(usage: u32) -> Option<KeyCode> {
+    Some(match usage {
+        0x04 => KeyCode::KeyA,
+        0x05 => KeyCode::KeyB,
+        0x06 => KeyCode::KeyC,
+        0x07 => KeyCode::KeyD,
+        0x08 => KeyCode::KeyE,
+        0x09 => KeyCode::KeyF,
+        0x0A => KeyCode::KeyG,
+        0x0B => KeyCode::KeyH,
+        0x0C => KeyCode::KeyI,
+        0x0D => KeyCode::KeyJ,
+        0x0E => KeyCode::KeyK,
+        0x0F => KeyCode::KeyL,
+        0x10 => KeyCode::KeyM,
+        0x11 => KeyCode::KeyN,
+        0x12 => KeyCode::KeyO,
+        0x13 => KeyCode::KeyP,
+        0x14 => KeyCode::KeyQ,
+        0x15 => KeyCode::KeyR,
+        0x16 => KeyCode::KeyS,
+        0x17 => KeyCode::KeyT,
+        0x18 => KeyCode::KeyU,
+        0x19 => KeyCode::KeyV,
+        0x1A => KeyCode::KeyW,
+        0x1B => KeyCode::KeyX,
+        0x1C => KeyCode::KeyY,
+        0x1D => KeyCode::KeyZ,
+        0x1E => KeyCode::Digit1,
+        0x1F => KeyCode::Digit2,
+        0x20 => KeyCode::Digit3,
+        0x21 => KeyCode::Digit4,
+        0x22 => KeyCode::Digit5,
+        0x23 => KeyCode::Digit6,
+        0x24 => KeyCode::Digit7,
+        0x25 => KeyCode::Digit8,
+        0x26 => KeyCode::Digit9,
+        0x27 => KeyCode::Digit0,
+        0x28 => KeyCode::Enter,
+        0x29 => KeyCode::Escape,
+        0x2A => KeyCode::Backspace,
+        0x2B => KeyCode::Tab,
+        0x2C => KeyCode::Space,
+        0x2D => KeyCode::Minus,
+        0x2E => KeyCode::Equal,
+        0x2F => KeyCode::BracketLeft,
+        0x30 => KeyCode::BracketRight,
+        0x31 => KeyCode::Backslash,
+        0x33 => KeyCode::Semicolon,
+        0x34 => KeyCode::Quote,
+        0x35 => KeyCode::Backquote,
+        0x36 => KeyCode::Comma,
+        0x37 => KeyCode::Period,
+        0x38 => KeyCode::Slash,
+        0x39 => KeyCode::CapsLock,
+        0x3A => KeyCode::F1,
+        0x3B => KeyCode::F2,
+        0x3C => KeyCode::F3,
+        0x3D => KeyCode::F4,
+        0x3E => KeyCode::F5,
+        0x3F => KeyCode::F6,
+        0x40 => KeyCode::F7,
+        0x41 => KeyCode::F8,
+        0x42 => KeyCode::F9,
+        0x43 => KeyCode::F10,
+        0x44 => KeyCode::F11,
+        0x45 => KeyCode::F12,
+        0x46 => KeyCode::PrintScreen,
+        0x47 => KeyCode::ScrollLock,
+        0x48 => KeyCode::Pause,
+        0x49 => KeyCode::Insert,
+        0x4A => KeyCode::Home,
+        0x4B => KeyCode::PageUp,
+        0x4C => KeyCode::Delete,
+        0x4D => KeyCode::End,
+        0x4E => KeyCode::PageDown,
+        0x4F => KeyCode::ArrowRight,
+        0x50 => KeyCode::ArrowLeft,
+        0x51 => KeyCode::ArrowDown,
+        0x52 => KeyCode::ArrowUp,
+        0x53 => KeyCode::NumLock,
+        0x54 => KeyCode::NumpadDivide,
+        0x55 => KeyCode::NumpadMultiply,
+        0x56 => KeyCode::NumpadSubtract,
+        0x57 => KeyCode::NumpadAdd,
+        0x58 => KeyCode::NumpadEnter,
+        0x59 => KeyCode::Numpad1,
+        0x5A => KeyCode::Numpad2,
+        0x5B => KeyCode::Numpad3,
+        0x5C => KeyCode::Numpad4,
+        0x5D => KeyCode::Numpad5,
+        0x5E => KeyCode::Numpad6,
+        0x5F => KeyCode::Numpad7,
+        0x60 => KeyCode::Numpad8,
+        0x61 => KeyCode::Numpad9,
+        0x62 => KeyCode::Numpad0,
+        0x63 => KeyCode::NumpadDecimal,
+        0x67 => KeyCode::NumpadEqual,
+        0x68 => KeyCode::F13,
+        0x69 => KeyCode::F14,
+        0x6A => KeyCode::F15,
+        0x6B => KeyCode::F16,
+        0x6C => KeyCode::F17,
+        0x6D => KeyCode::F18,
+        0x6E => KeyCode::F19,
+        0x6F => KeyCode::F20,
+        _ => return None,
+    })
 }
 
 pub(crate) fn write_png(path: &Path, canvas: &Canvas) -> Result<(), String> {

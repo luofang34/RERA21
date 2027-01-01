@@ -41,6 +41,8 @@ mod ios_bridge {
         fn rera21_ios_paste_text(out_buf: *mut u8, buf_cap: u32) -> i32;
         fn rera21_ios_pick_path(folder: bool, zip_only: bool);
         fn rera21_ios_open_website() -> bool;
+        fn rera21_ios_set_cursor_hidden(hidden: bool);
+        fn rera21_ios_set_pointer_lock(locked: bool);
     }
 
     struct CoreTextPlatformFont;
@@ -154,6 +156,87 @@ mod ios_bridge {
         }
     }
 
+    fn set_cursor_hidden(hidden: bool) {
+        unsafe {
+            rera21_ios_set_cursor_hidden(hidden);
+        }
+    }
+
+    fn set_pointer_lock(locked: bool) {
+        unsafe {
+            rera21_ios_set_pointer_lock(locked);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_cursor_moved(x: f64, y: f64) {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::CursorMoved {
+            x,
+            y,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_cursor_left() {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::CursorLeft);
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_pointer_delta(dx: f64, dy: f64) {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::PointerDelta {
+            dx,
+            dy,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_pointer_lock_changed(locked: bool) {
+        rera21_engine_core::push_host_input(
+            rera21_engine_core::HostInputEvent::PointerLockChanged { locked },
+        );
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_mouse_button(button: u8, pressed: bool) {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::MouseButton {
+            button,
+            pressed,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_scroll(dx: f64, dy: f64, continuous: bool) {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::Scroll {
+            dx,
+            dy,
+            continuous,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_pinch_zoom(ratio: f64, x: f64, y: f64) {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::PinchZoom {
+            ratio,
+            x,
+            y,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_modifiers(flags: u8) {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::Modifiers {
+            flags,
+        });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rera21_ios_key(hid_usage: u32, pressed: bool) {
+        rera21_engine_core::push_host_input(rera21_engine_core::HostInputEvent::Key {
+            hid_usage,
+            pressed,
+        });
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn rera21_ios_update_touch_insets(left: i32, top: i32, right: i32, bottom: i32) {
         rera21_engine_core::set_touch_insets([left, top, right, bottom]);
@@ -178,6 +261,8 @@ mod ios_bridge {
         rera21_engine_core::set_clipboard_reader(read_clipboard);
         rera21_engine_core::set_file_picker(trigger_file_picker);
         rera21_engine_core::set_website_opener(open_website);
+        rera21_engine_core::set_cursor_visibility_hook(set_cursor_hidden);
+        rera21_engine_core::set_pointer_lock_hook(set_pointer_lock);
         if let Err(err) = rera21_engine_core::run_native_with_window_hook(attach_winit_view) {
             eprintln!("rera21_ios_main failed: {err}");
         }
